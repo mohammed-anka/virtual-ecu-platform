@@ -1,6 +1,6 @@
 # ECU System Tests
 
-Black-box system tests for the virtual ECU (62 tests). The tests talk
+Black-box system tests for the virtual ECU (66 tests). The tests talk
 to the ECU over ethernet/IP only — plain DoIP diagnostics (TCP+UDP,
 ISO 13400-2:2019, no TLS by design), SOME/IP (UDP) and SOME/IP-SD
 (UDP) — using test-side clients in `clients/` that implement the wire

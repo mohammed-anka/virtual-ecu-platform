@@ -78,7 +78,7 @@ virtual-ecu-platform/
 ├── system_tests/               pytest black-box system tests
 │   ├── conftest.py             env config + fixtures + wait-for-Running
 │   ├── clients/                independent diagnostic/SOME/IP/SD clients
-│   └── tests/                  62 tests in 5 files
+│   └── tests/                  66 tests in 5 files
 ├── native_apps/                on-target native (C) test payloads
 │   ├── cpu_burnout/            CPU load generator + manifest
 │   ├── common/                 portable C helpers (timing/affinity/JSON)

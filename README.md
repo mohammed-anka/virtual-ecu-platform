@@ -41,7 +41,7 @@ against it.
 | `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
 | `ecu/main.py` | Boot: state → execution manager → offer services → Running |
 | `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
-| `system_tests/` | ITF-style pytest framework (62 tests: target profiles, capability gating, evidence) + independent protocol clients |
+| `system_tests/` | ITF-style pytest framework (66 tests: target profiles, capability gating, evidence) + independent protocol clients |
 | `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
 | `docs/` | Full documentation: architecture, diagrams, protocols, testing, extending |
 
@@ -97,19 +97,19 @@ execution-manager restart behaviour, and on-target native apps
 
 ### 3. CI (GitHub Actions)
 
-Every push / PR (or manual *Run workflow*) executes
-`.github/workflows/system-tests.yml`:
+CI is change-aware — it does not execute everything on every
+commit. Docs/agent-docs-only changes run nothing (required checks
+report as a no-op), test changes run the targeted suites, native
+payload changes run the native matrix + suite, and ECU/image/
+workflow/framework changes run everything. A manual *Run workflow*
+executes exactly the requested suite. See
+[docs/testing.md](docs/testing.md#ci-behaviour).
 
-1. Compile-check all Python sources.
-2. Build native apps matrix (linux-x86_64 compile + smoke run,
-   linux-arm64 cross-compile + ELF check).
-3. Build the ECU Docker image (native payloads included).
-4. Start it with docker compose at `172.28.0.10`, wait for the
-   diagnostics port.
-5. Run `pytest` from `system_tests/` against the ECU IP
-   (`ECU_REQUIRE_NATIVE_APPS=1`).
-6. Upload the JUnit report, pytest output and ECU logs as artifacts.
-7. Always tear the ECU down.
+When execution runs: compile-check, native matrix (when planned),
+build/boot the ECU image at `172.28.0.10`, run the planned pytest
+selection (`ECU_REQUIRE_NATIVE_APPS=1` when native tests are
+selected), upload JUnit/pytest/ECU logs + evidence artifacts, and
+tear the ECU down.
 
 ## VehicleService (SOME/IP `0x1234`, instance `0x0001`)
 

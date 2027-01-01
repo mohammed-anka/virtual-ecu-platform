@@ -28,9 +28,9 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `native_apps/` | Native (C) test payloads executed ON the ECU (`cpu_burnout`), CMake presets linux-x86_64/linux-arm64/qnx-arm64, manifests |
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
-| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 62 tests |
+| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 66 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
-| `.github/workflows/system-tests.yml` | CI: compile check → build image → boot ECU → pytest → artifacts |
+| `.github/workflows/system-tests.yml` | Change-aware CI: docs-only = no execution, test change = targeted suites, ECU change = everything, manual dispatch = requested suite |
 
 ## Build, run, test
 
@@ -135,7 +135,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "62" wherever it appears: README, docs).
+  (and the count "66" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,
@@ -144,16 +144,24 @@ Documentation is part of the product. In the same change:
 
 ## Commit and CI notes
 
-- CI (`.github/workflows/system-tests.yml`) runs on push to `main`,
-  PRs, and manual dispatch: compile check, native-apps build matrix
-  (linux-x86_64 smoke + linux-arm64 cross/ELF check), then image
-  build (native payloads included) + ECU boot + pytest at
-  `172.28.0.10` with `ECU_REQUIRE_NATIVE_APPS=1`, uploading `test-report.xml`,
-  `pytest-output.txt`, `ecu-logs.txt` as the `system-test-results`
-  artifact; teardown always runs. A red CI usually means the ECU
-  didn't boot (check `ecu-logs.txt`) or a wire-format change broke a
-  client — fix the side that's wrong per `docs/protocols.md`, don't
-  weaken tests to pass.
+- CI is change-aware (project decision): it must not execute
+  everything on every commit/push. `system_tests/framework/
+  ci_plan.py` classifies changed files — docs/agent-docs/non-target
+  only: no execution (required checks no-op); test/client changes:
+  targeted suites; `native_apps/`: matrix + native suite; `ecu/`,
+  `image/`, workflow, framework core, unknown paths: everything
+  (ECU changes are major). Draft PRs run nothing; manual dispatch
+  runs exactly the requested `suite` and overrides detection; new
+  PR commits cancel the previous run. Required check names stay
+  exactly "Lint & compile check" and "System tests against
+  virtual ECU" and always report, so branch protection works.
+  When execution runs: compile check, native matrix when planned,
+  image build + ECU boot + planned pytest selection at
+  `172.28.0.10` (`ECU_REQUIRE_NATIVE_APPS=1` when native tests are
+  selected), artifacts incl. `itf-run/` evidence. A red CI usually
+  means the ECU didn't boot (check `ecu-logs.txt`) or a
+  wire-format change broke a client — fix the side that's wrong
+  per `docs/protocols.md`, don't weaken tests to pass.
 - Keep commits focused; mention doc updates in the message when
   behaviour changed.
 - Note for automation: some GitHub Apps cannot create repositories

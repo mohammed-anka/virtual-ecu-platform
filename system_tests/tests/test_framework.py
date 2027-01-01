@@ -170,3 +170,82 @@ def test_target_roles_and_dlt_capture(target, dlt_capture, diag):
     # the shape is asserted here (filtering is covered offline).
     assert isinstance(captured, list)
     assert target.dlt_logs(), "expected DLT records on the ECU"
+
+
+@offline
+def test_ci_plan_docs_only_runs_nothing():
+    from framework.ci_plan import classify
+
+    for files in (
+        ["docs/testing.md"],
+        ["AGENTS.md", "README.md", "docs/architecture.md"],
+        ["system_tests/README.md", "native_apps/README.md"],
+        ["LICENSE", ".gitignore"],
+    ):
+        plan = classify(files)
+        assert plan["mode"] == "none", files
+        assert not plan["run_lint"] and not plan["need_ecu"]
+        assert not plan["run_native_matrix"]
+
+
+@offline
+def test_ci_plan_test_changes_run_targeted_suites():
+    from framework.ci_plan import classify
+
+    plan = classify(["system_tests/tests/test_diagnostics.py"])
+    assert plan["mode"] == "targeted"
+    assert plan["marker"] == "diagnostics"
+    assert plan["need_ecu"] and not plan["run_native_matrix"]
+    assert not plan["require_native_apps"]
+
+    plan = classify([
+        "system_tests/tests/test_platform.py",
+        "docs/testing.md",
+    ])
+    assert plan["marker"] == "platform"
+
+    plan = classify(["system_tests/clients/someip_client.py"])
+    assert plan["marker"] == "someip"
+
+    plan = classify(["native_apps/cpu_burnout/main.c"])
+    assert plan["mode"] == "targeted" and plan["marker"] == "native"
+    assert plan["run_native_matrix"] and plan["require_native_apps"]
+
+
+@offline
+def test_ci_plan_ecu_and_framework_changes_run_everything():
+    from framework.ci_plan import classify
+
+    for files in (
+        ["ecu/someip/someip.py"],
+        ["ecu/config/ecu_config.json", "docs/protocols.md"],
+        ["image/Dockerfile"],
+        [".github/workflows/system-tests.yml"],
+        ["system_tests/framework/targets.py"],
+        ["system_tests/conftest.py"],
+        ["some/unknown/path.bin"],
+        [],
+    ):
+        plan = classify(files)
+        assert plan["mode"] == "all", files
+        assert plan["run_lint"] and plan["run_native_matrix"]
+        assert plan["need_ecu"] and plan["require_native_apps"]
+
+
+@offline
+def test_ci_plan_manual_request_and_draft():
+    from framework.ci_plan import classify
+
+    plan = classify(["docs/testing.md"], manual_suite="diagnostics")
+    assert plan["mode"] == "targeted"
+    assert plan["marker"] == "diagnostics"
+
+    plan = classify([], manual_suite="offline")
+    assert plan["mode"] == "offline" and not plan["need_ecu"]
+
+    plan = classify(["ecu/main.py"], draft=True)
+    assert plan["mode"] == "none"
+
+    # Manual request beats draft: tester explicitly asked.
+    plan = classify(["ecu/main.py"], manual_suite="all", draft=True)
+    assert plan["mode"] == "all"
