@@ -227,7 +227,7 @@ jobs:
 
       - name: Install libdlt (BMW python-dlt runtime)
         if: needs.changes.outputs.mode != 'none'
-        run: sudo apt-get update && (sudo apt-get install -y libdlt2t64 || sudo apt-get install -y libdlt2)
+        run: sudo add-apt-repository -y universe && sudo apt-get update && (sudo apt-get install -y libdlt2t64 || sudo apt-get install -y libdlt2 || echo "libdlt unavailable, BMW python-dlt will use built-in parser fallback")
 
       - name: Install test dependencies
         if: needs.changes.outputs.mode != 'none'
