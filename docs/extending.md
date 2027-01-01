@@ -26,7 +26,7 @@ the Execution Manager.
    `never`). Dependencies must already exist; cycles abort boot.
 5. Add a system test (see [testing.md](testing.md#adding-a-test)) —
    at minimum assert the app appears `Running` in DID `0xF101`
-   (extend `EXPECTED_APPS` in `tests/test_platform.py`).
+   (extend `EXPECTED_APPS` in `tests/platform/`).
 
 ## Add a SOME/IP method or event to VehicleService
 

@@ -56,7 +56,7 @@ ECU_NATIVE_APPS_DIR=$PWD/build/linux-x86_64/dist \
   python3 -m ecu.main        # from the repository root
 
 # 3. Trigger from pytest (tester side) — see
-#    system_tests/tests/test_native_apps.py
+#    system_tests/tests/native_apps/
 ```
 
 The ECU Native App Manager (`ecu/native_app_manager/`) discovers
