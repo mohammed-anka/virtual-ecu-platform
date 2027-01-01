@@ -1,7 +1,8 @@
-"""Diagnostic Manager: UDS (ISO 14229) over DoIP-style TCP framing.
+"""Diagnostic Manager: UDS (ISO 14229) over DoIP (ISO 13400-2:2019).
 
 Transport: TCP port 13400 (the DoIP port). Each frame is an 8-byte DoIP
-header — protocol version 0x02, inverse 0xFD, payload type 0x8001
+header — protocol version 0x03 (ISO 13400-2:2019), inverse 0xFC,
+ payload type 0x8001
 (diagnostic message), payload length — followed by the UDS payload.
 
 Supported services:
@@ -28,7 +29,8 @@ import struct
 import threading
 
 DOIP_HEADER = struct.Struct(">BBHI")
-DOIP_PROTOCOL_VERSION = 0x02
+# ISO 13400-2:2019 is DoIP protocol version 0x03 (0x01 = 2010, 0x02 = 2012).
+DOIP_PROTOCOL_VERSION = 0x03
 DOIP_PAYLOAD_DIAGNOSTIC = 0x8001
 
 SID_SESSION_CONTROL = 0x10

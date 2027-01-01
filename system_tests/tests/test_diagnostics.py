@@ -1,5 +1,6 @@
-"""UDS diagnostic services over DoIP/TCP."""
+"""UDS diagnostic services over DoIP (ISO 13400-2:2019) / TCP."""
 
+import socket
 import struct
 
 import pytest
@@ -7,6 +8,32 @@ import pytest
 from clients.diagnostic_client import NegativeResponse
 
 pytestmark = pytest.mark.diagnostics
+
+
+def test_doip_protocol_version_is_iso_13400_2019(ecu_host, diag_port):
+    """ISO 13400-2:2019 = DoIP protocol version 0x03, inverse 0xFC."""
+    header = struct.Struct(">BBHI")
+    payload = bytes([0x3E, 0x00])  # TesterPresent
+    with socket.create_connection((ecu_host, diag_port), timeout=5) as sock:
+        sock.sendall(header.pack(0x03, 0xFC, 0x8001, len(payload)) + payload)
+        raw = sock.recv(64)
+    version, inverse, payload_type, length = header.unpack(raw[:8])
+    assert (version, inverse, payload_type) == (0x03, 0xFC, 0x8001)
+    assert raw[8:8 + length] == bytes([0x7E, 0x00])
+
+
+def test_doip_old_protocol_version_rejected(ecu_host, diag_port):
+    """A 2012-edition frame (version 0x02) must not be answered."""
+    header = struct.Struct(">BBHI")
+    payload = bytes([0x3E, 0x00])
+    with socket.create_connection((ecu_host, diag_port), timeout=5) as sock:
+        sock.sendall(header.pack(0x02, 0xFD, 0x8001, len(payload)) + payload)
+        sock.settimeout(2)
+        try:
+            data = sock.recv(64)
+        except (ConnectionResetError, socket.timeout):
+            data = b""
+    assert data == b""
 
 
 def test_tester_present(diag):

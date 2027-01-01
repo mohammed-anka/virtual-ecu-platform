@@ -131,7 +131,7 @@ by `ecu/main.py`).
 
 - **Path:** `ecu/diagnostic_manager/diagnostic_manager.py`
 - **DLT context:** `DIAG`
-- **Responsibility:** UDS (ISO 14229 subset) over DoIP-style TCP
+- **Responsibility:** UDS (ISO 14229 subset) over DoIP (ISO 13400-2:2019) TCP
   framing on port 13400; per-connection tester session state.
 
 Code API: `DiagnosticManager(bind_host, port, ecu_identity,

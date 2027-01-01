@@ -22,11 +22,11 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/state_manager/` | ECU state machine Off/Startup/Running/Update/Shutdown |
 | `ecu/someip/` | VehicleService `0x1234` (UDP 30501) + vehicle simulation |
 | `ecu/someip_sd/` | Service discovery (UDP 30490), TTL registry |
-| `ecu/diagnostic_manager/` | UDS over DoIP framing (TCP 13400) |
+| `ecu/diagnostic_manager/` | UDS over DoIP ISO 13400-2:2019, version 0x03 (TCP 13400) |
 | `ecu/dlt_manager/`, `ecu/health_manager/`, `ecu/persistency/` | Logging ring buffer; heartbeat watchdog; JSON KV store |
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
-| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 27 tests |
+| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 29 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | CI: compile check → build image → boot ECU → pytest → artifacts |
 
@@ -96,7 +96,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "27" wherever it appears: README, docs).
+  (and the count "29" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,

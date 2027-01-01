@@ -1,4 +1,4 @@
-"""UDS diagnostic client (ISO 14229 over DoIP-style TCP framing).
+"""UDS diagnostic client (ISO 14229 over DoIP, ISO 13400-2:2019).
 
 Written from the protocol description in docs/architecture.md, not by
 importing ECU code, so the tests verify the wire format independently.
@@ -58,11 +58,11 @@ class DiagnosticClient:
         Raises NegativeResponse on a 0x7F response.
         """
         assert self._socket is not None, "not connected"
-        frame = DOIP_HEADER.pack(0x02, 0xFD, 0x8001, len(uds_payload))
+        frame = DOIP_HEADER.pack(0x03, 0xFC, 0x8001, len(uds_payload))  # ISO 13400-2:2019
         self._socket.sendall(frame + uds_payload)
         header = self._recv_exactly(DOIP_HEADER.size)
         version, inverse, payload_type, length = DOIP_HEADER.unpack(header)
-        assert version == 0x02 and inverse == 0xFD, "bad DoIP header"
+        assert version == 0x03 and inverse == 0xFC, "bad DoIP header (expected ISO 13400-2:2019, version 0x03)"
         assert payload_type == 0x8001, "unexpected DoIP payload type"
         response = self._recv_exactly(length)
         if response and response[0] == 0x7F:
