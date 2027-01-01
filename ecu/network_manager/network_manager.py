@@ -85,6 +85,7 @@ class NetworkManager:
             cfg.get("bus_sleep_timeout_s", 5.0)
         )
         self._on_sleep_request = None
+        self._fault_memory = None
         self._on_wake_request = None
         self._socket: socket.socket | None = None
         self._threads: list[threading.Thread] = []
@@ -98,6 +99,9 @@ class NetworkManager:
         self._wake_count = 0
 
     # -- wiring ------------------------------------------------------
+    def bind_fault_memory(self, fault_memory) -> None:
+        self._fault_memory = fault_memory
+
     def bind_lifecycle_callbacks(self, on_sleep, on_wake) -> None:
         self._on_sleep_request = on_sleep
         self._on_wake_request = on_wake
@@ -262,6 +266,10 @@ class NetworkManager:
             if self._invalid_since is None:
                 self._invalid_since = time.monotonic()
         self._log(f"invalid NM payload {data.hex().upper()} ignored")
+        if self._fault_memory is not None:
+            self._fault_memory.report(
+                0xE20001, f"invalid payload {data.hex().upper()}"
+            )
 
     def _supervise_loop(self) -> None:
         while not self._stop_event.wait(0.1):
@@ -289,6 +297,10 @@ class NetworkManager:
                     self._nm_state = "Sleep"
                     self._sleep_count += 1
                     sleep = True
+            if sleep and self._fault_memory is not None:
+                self._fault_memory.report(
+                    0xE20002, "keep-alive lost past debounce"
+                )
             if sleep and self._on_sleep_request:
                 threading.Thread(
                     target=self._on_sleep_request, daemon=True

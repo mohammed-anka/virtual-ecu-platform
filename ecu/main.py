@@ -25,6 +25,7 @@ from ecu.config import load_config
 from ecu.diagnostic_manager import DiagnosticManager
 from ecu.dlt_manager import DltManager
 from ecu.execution_manager import AppSpec, ExecutionManager
+from ecu.fault_memory import FaultMemory
 from ecu.health_manager import HealthManager
 from ecu.native_app_manager import NativeAppManager
 from ecu.network_manager import NetworkManager
@@ -39,12 +40,18 @@ class VirtualEcu:
     def __init__(self, config: dict) -> None:
         self.config = config
         net = config["network"]
-        self.dlt = DltManager()
+        self.dlt = DltManager(
+            bind_host=net["bind_host"],
+            stream_port=int(net.get("dlt_port", 3490)),
+        )
         self.persistency = Persistency(
             config.get("persistency", {}).get(
                 "path", "/tmp/virtual-ecu/persistency.json"
             ),
             dlt=self.dlt,
+        )
+        self.fault_memory = FaultMemory(
+            persistency=self.persistency, dlt=self.dlt
         )
         self.state_manager = StateManager(dlt=self.dlt)
         self.health_manager = HealthManager(dlt=self.dlt)
@@ -101,6 +108,11 @@ class VirtualEcu:
         self.diagnostic_manager.bind_network_manager(
             self.network_manager
         )
+        self.diagnostic_manager.bind_fault_memory(self.fault_memory)
+        self.execution_manager.bind_fault_memory(self.fault_memory)
+        self.health_manager.bind_fault_memory(self.fault_memory)
+        self.network_manager.bind_fault_memory(self.fault_memory)
+        self.native_app_manager.bind_fault_memory(self.fault_memory)
         self.diagnostic_manager.bind_restart_callback(self.restart)
         self.diagnostic_manager.bind_ecu_info(self.ecu_info)
         self.network_manager.bind_lifecycle_callbacks(
@@ -113,6 +125,7 @@ class VirtualEcu:
         components = {
             "dlt_manager": self.dlt,
             "persistency": self.persistency,
+            "fault_memory": self.fault_memory,
             "state_manager": self.state_manager,
             "network_manager": self.network_manager,
             "health_manager": self.health_manager,

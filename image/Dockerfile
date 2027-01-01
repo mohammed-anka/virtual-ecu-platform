@@ -83,7 +83,7 @@ VOLUME ["/var/lib/virtual-ecu"]
 # 22/tcp SSH (key-only root debugging), 13400 tcp+udp DoIP
 # diagnostics (ISO 13400-2:2019), 30501/udp SOME/IP,
 # 30490/udp SOME/IP-SD, 30502/udp NM3 network management
-EXPOSE 22/tcp 13400/tcp 13400/udp 30501/udp 30490/udp 30502/udp
+EXPOSE 22/tcp 3490/tcp 13400/tcp 13400/udp 30501/udp 30490/udp 30502/udp
 
 # Healthy when NM answers status (awake or asleep: a sleeping ECU
 # is a valid state, diagnostics are intentionally down then).

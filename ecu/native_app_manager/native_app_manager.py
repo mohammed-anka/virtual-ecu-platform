@@ -119,9 +119,13 @@ class NativeAppManager:
         )
         self._dlt = dlt
         self._health = health
+        self._fault_memory = None
         self._records: dict[str, _NativeAppRecord] = {}
         self._lock = threading.RLock()
         self._running = False
+
+    def bind_fault_memory(self, fault_memory) -> None:
+        self._fault_memory = fault_memory
 
     # -- lifecycle (Execution Manager application interface) ----------
     def start(self) -> None:
@@ -415,6 +419,11 @@ class NativeAppManager:
                 f"native app {name} {record.state} "
                 f"(exit={record.exit_code}, result={record.result})"
             )
+            if record.state == "failed" and self._fault_memory:
+                self._fault_memory.report(
+                    0xE30001,
+                    f"native app {name} failed: {record.last_error}",
+                )
 
     @staticmethod
     def _parse_result(stdout: str) -> dict | None:

@@ -21,6 +21,7 @@ import time
 
 from clients.someip_client import send_datagram
 from framework.config import EcuConfig
+from framework.packet_capture import record_packet as _record
 
 STATE_NAMES = {0x01: "Awake", 0x02: "ReadySleep", 0x03: "Sleep"}
 INVALID_PAYLOAD = bytes.fromhex("4E4D33FF")
@@ -48,15 +49,15 @@ class NmManager:
         """Send a valid payload (default: first in the list)."""
         data = payload or self.config.nm_valid_payload
         with self._lock:
-            send_datagram(self._socket, data, self._address)
+            send_datagram(self._socket, data, self._address, protocol="nm")
 
     def send_invalid(self, payload: bytes = INVALID_PAYLOAD) -> None:
         with self._lock:
-            send_datagram(self._socket, payload, self._address)
+            send_datagram(self._socket, payload, self._address, protocol="nm")
 
     def send_payload(self, payload: bytes) -> None:
         with self._lock:
-            send_datagram(self._socket, payload, self._address)
+            send_datagram(self._socket, payload, self._address, protocol="nm")
 
     def status(self, timeout: float = 2.0) -> str:
         """NM state without waking: Awake / ReadySleep / Sleep."""
@@ -67,6 +68,8 @@ class NmManager:
                 self._address,
             )
             data, _ = self._socket.recvfrom(64)
+            _record("rx", "nm", data, src_host=self.config.ecu_ip,
+                    src_port=self.config.nm_port)
         if len(data) >= 5 and data[:4] == bytes.fromhex("4E4D3382"):
             return STATE_NAMES.get(data[4], f"Unknown({data[4]})")
         raise RuntimeError(f"unexpected NM status response {data.hex()}")

@@ -6,6 +6,12 @@ import socket
 import struct
 from dataclasses import dataclass
 
+try:
+    from framework.packet_capture import record_packet as _record
+except Exception:  # noqa: BLE001
+    def _record(*args, **kwargs):
+        pass
+
 HEADER = struct.Struct(">HHIHHBBBB")
 
 SERVICE_ID = 0x1234
@@ -14,10 +20,16 @@ METHOD_SET_CRUISE_TARGET = 0x0002
 METHOD_GET_ODOMETER = 0x0003
 EVENT_SPEED_CHANGED = 0x8001
 
-def send_datagram(sock, data, address):
+def send_datagram(sock, data, address, protocol=None):
     """sendto, with a connected-socket fallback for sandboxed hosts
     that block unconnected UDP sendto. Returns True when the fallback
     connected the socket (it then only receives from that peer)."""
+    _record(
+        "tx",
+        protocol or ("sd" if data[:2] == b"\xff\xff" else "someip"),
+        data,
+        dst_host=address[0], dst_port=address[1],
+    )
     try:
         sock.sendto(data, address)
         return False
@@ -128,6 +140,8 @@ class SomeIpClient:
                     self._socket, request, (self.host, self.port)
                 )
                 data, _address = self._socket.recvfrom(4096)
+                _record("rx", "someip", data, src_host=self.host,
+                        src_port=self.port)
                 return decode(data)
             except (ConnectionRefusedError, TimeoutError) as exc:
                 last_error = exc

@@ -187,6 +187,8 @@ UDS positive response SID = request SID + `0x40`. Negative response:
 | --- | --- | --- | --- | --- |
 | `0x10` | DiagnosticSessionControl | `10 <sub>` sub: `01` default, `02` programming, `03` extended; `0x80` bit suppresses response | `50 <sub> <P2=0x0032> <P2*=0x01F4>` (50 ms / 500×10 ms) | Entering default locks security |
 | `0x11` | ECUReset | `11 01` hard reset | `51 01` | Positive response first, then the ECU really restarts: functional apps cycle, session/security reset, boot count (DID `0xF100`) increments |
+| `0x19` | ReadDTCInformation | `19 01 <mask>` count, `19 02 <mask>` by status mask, `19 06 <DTC:3> FF` extended data, `19 0A` supported DTCs | `59 <sub> <availabilityMask=0xFF> …` (DTC 3 bytes + status byte each) | Fault memory (DEM); status bits ISO 14229, reported = `0x2F` |
+| `0x14` | ClearDiagnosticInformation | `14 FFFFFF` all / `14 <DTC:3>` one | `54` | Extended session required (`0x22` otherwise); unknown group → `0x31` |
 | `0x22` | ReadDataByIdentifier | `22 <DID hi> <DID lo>` (one DID) | `62 <DID> <data>` | See DID table |
 | `0x27` | SecurityAccess | `27 01` seed / `27 02 <key:4>` | `67 01 <seed:4>` / `67 02` | Seed 0 means already unlocked |
 | `0x31` | RoutineControl | `31 01 FF01 <app name UTF-8>` | `71 01 FF01 <app-info JSON>` | Extended session + unlock required |
@@ -210,6 +212,7 @@ request; a wrong key consumes the seed.
 | `0xF102` | Recent DLT logs | JSON `{"logs": [{timestamp_s, context, level, message}, …]}`, latest 50 |
 | `0xF104` | Native test apps | JSON `{"platform": {os, arch}, "apps_dir": …, "apps": [{name, version, built_target, compatible, state, parameters, result, exit_code, run_count, last_error}, …]}` |
 | `0xF105` | Network management | JSON `{"nm_state": "Awake", "debounce_s": 2.0, "bus_sleep_timeout_s": 5.0, "valid_payloads": ["4E4D3301"], …}` |
+| `0xF106` | Fault memory | JSON `{stored_dtcs, dtcs: [{code, name, status, occurrences, detail}], catalog}` |
 | `0xF103` | Health status | JSON `{"health": {"someip_application": {healthy, age_s, deadline_s}}}` |
 
 ### Negative Response Codes
@@ -276,3 +279,22 @@ public half in `image/ssh/`). Tester API:
 `framework.ssh_manager.SshManager` (Paramiko). This is a virtual
 ECU debug key for trusted networks only — build production images
 with `INCLUDE_SSH_DEBUG=0` so no SSH server or key ships.
+
+
+## DTC catalog (fault memory)
+
+Developer-editable in `ecu/fault_memory/fault_memory.py`
+(`DTC_CATALOG`, mirrored tester-side as `DTC_CODES`):
+`0xE10001` application_crash, `0xE10002` health_check_failed,
+`0xE20001` nm_invalid_payload, `0xE20002` nm_keepalive_lost,
+`0xE30001` native_app_failed, `0xE40001` security_access_failed.
+Confirmed DTCs persist via Persistency and survive restarts.
+
+## DLT live streaming (capture)
+
+TCP `3490`: client sends one JSON filter line
+(`{"contexts": ["DEM"], "max_level": "WARN", "contains": "DTC",
+"regex": "…", "backlog": false}`), then matching DLT records
+stream live as JSON lines (`seq, timestamp_s, context, level,
+message`). Framework: `self.dlt_stream.start(...)`,
+`wait_for(...)`, `query(...)`, `export_jsonl/text(...)`.

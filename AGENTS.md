@@ -30,7 +30,7 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), entrypoint (key-only SSH debug), run script, QEMU sketch |
 | `system_tests/keys/` | Repository SSH debug keypair (virtual ECU only; production `INCLUDE_SSH_DEBUG=0`) |
-| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 81 tests |
+| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 94 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | Change-aware CI: docs-only = no execution, test change = targeted suites, ECU change = everything, manual dispatch = requested suite |
 
@@ -157,7 +157,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "81" wherever it appears: README, docs).
+  (and the count "94" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,

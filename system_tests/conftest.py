@@ -50,7 +50,9 @@ import os
 import pytest
 
 from framework.evidence import ARTIFACT_LEVELS, EvidenceRecorder, TestRecord
-from framework.logs import DltLogCapture
+from framework.logs import DltLogCapture, DltStreamCapture
+from framework.packet_capture import SNIFFER, PacketCapture
+from framework.recording import ExecutionRecorder
 from framework.output import TestOutputRecorder
 from framework.targets import EcuTarget, resolve_target
 
@@ -128,6 +130,10 @@ def pytest_configure(config):
         )
         # JUnit XML results in the output folder by default;
         # an explicit --junitxml still wins.
+        # Whole-execution DLT + tcpdump recording into output/.
+        config._ecu_recorder = ExecutionRecorder(
+            config._ecu_target_config.host, 3490, output_dir
+        ).start()
         if not getattr(config.option, "xmlpath", None):
             config.option.xmlpath = str(
                 config._ecu_output.junit_xml
@@ -327,6 +333,42 @@ class EcuTestContext:
         )
 
     @property
+    def dlt_stream(self):
+        """Live DLT streaming capture (filter on start())."""
+        return self._lazy(
+            "dlt_stream",
+            lambda: DltStreamCapture(
+                self.config.ecu_ip, self.config.dlt_port
+            ),
+        )
+
+    @property
+    def packet_capture(self):
+        """Packet sniffing/filtering capture (start() to begin)."""
+        return self._lazy("packet_capture", PacketCapture)
+
+    @property
+    def dlt_recorder(self):
+        """DLT recorder API (BMW python-dlt based, .dlt files)."""
+        from framework.dlt_recorder import DltRecorder
+
+        return self._lazy(
+            "dlt_recorder",
+            lambda: DltRecorder(
+                self.config.ecu_ip, self.config.dlt_port
+            ),
+        )
+
+    @property
+    def tcpdump(self):
+        """Tcpdump recording tool (start/stop/filter)."""
+        from framework.tcpdump import TcpdumpRecorder
+
+        return self._lazy(
+            "tcpdump", lambda: TcpdumpRecorder(self.config.ecu_ip)
+        )
+
+    @property
     def native_cpu_burnout(self):
         """cpu_burnout app info from DID 0xF104.
 
@@ -367,8 +409,13 @@ class EcuTestContext:
 
     def close(self):
         for name, obj in reversed(list(self._created.items())):
-            if name == "dlt_capture":
+            if name in ("dlt_capture", "dlt_stream"):
                 obj.stop()
+            elif name in ("dlt_recorder", "tcpdump"):
+                try:
+                    obj.stop()
+                except Exception:  # noqa: BLE001
+                    pass
             elif hasattr(obj, "close"):
                 obj.close()
         self._created.clear()
@@ -408,6 +455,9 @@ def _traceability_properties(item) -> dict:
 
 
 def pytest_runtest_setup(item):
+    item._ecu_packet_marker = SNIFFER.marker()
+    recorder = getattr(item.config, "_ecu_recorder", None)
+    item._ecu_dlt_marker = recorder.dlt_marker() if recorder else 0
     # JUnit XML properties (ITF attribute-plugin equivalent); must
     # be on the item before the test runs for junitxml to pick up.
     for key, value in _traceability_properties(item).items():
@@ -422,6 +472,21 @@ def pytest_runtest_makereport(item, call):
     recorder = getattr(item.config, "_ecu_output", None)
     if recorder is not None:
         recorder.record_report(report)
+        if report.when == "teardown":
+            # Per-test packet sniffing dump for failure analysis.
+            try:
+                test_dir = recorder.test_case_dir(item.nodeid)
+                execution = getattr(
+                    item.config, "_ecu_recorder", None
+                )
+                if execution is not None:
+                    execution.write_test_slice(
+                        test_dir,
+                        getattr(item, "_ecu_dlt_marker", 0),
+                        getattr(item, "_ecu_packet_marker", 0),
+                    )
+            except Exception:  # noqa: BLE001 - never fail a test
+                pass
     if report.when != "call" and not (
         report.when == "setup" and report.skipped
     ):
@@ -463,6 +528,9 @@ def pytest_sessionfinish(session, exitstatus):
             f"errors={stats.get('error', 0)} "
             f"skipped={stats.get('skipped', 0)}"
         )
+    execution = getattr(config, "_ecu_recorder", None)
+    if execution is not None and not config.option.collectonly:
+        execution.finish()
     recorder = getattr(config, "_ecu_evidence", None)
     if (
         recorder is None

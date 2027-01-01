@@ -13,6 +13,14 @@
       "restart_policy": "always"
     },
     {
+      "name": "fault_memory",
+      "dependencies": [
+        "dlt_manager",
+        "persistency"
+      ],
+      "restart_policy": "always"
+    },
+    {
       "dependencies": [
         "dlt_manager"
       ],
@@ -62,7 +70,8 @@
       "dependencies": [
         "state_manager",
         "dlt_manager",
-        "native_app_manager"
+        "native_app_manager",
+        "fault_memory"
       ],
       "name": "diagnostic_manager",
       "restart_policy": "on_failure"
@@ -84,7 +93,8 @@
     "someip_sd_multicast": "224.0.0.1",
     "someip_sd_port": 30490,
     "nm_port": 30502,
-    "ssh_port": 22
+    "ssh_port": 22,
+    "dlt_port": 3490
   },
   "persistency": {
     "path": "/tmp/virtual-ecu/persistency.json"

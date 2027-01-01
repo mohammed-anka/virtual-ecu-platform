@@ -13,6 +13,7 @@ pytestmark = [
 EXPECTED_APPS = {
     "dlt_manager",
     "persistency",
+    "fault_memory",
     "state_manager",
     "network_manager",
     "health_manager",

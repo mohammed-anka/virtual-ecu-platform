@@ -165,3 +165,64 @@ class DiagnosticManager:
 
     def network_management_status(self) -> dict:
         return self.read_did_json(0xF105)
+
+    # DTC / fault memory (UDS 0x19 + 0x14) ---------------------------
+    def fault_memory_status(self) -> dict:
+        return self.read_did_json(0xF106)
+
+    def dtc_count(self, status_mask: int = 0xFF) -> int:
+        """19 01: number of DTCs matching the status mask."""
+        result = self.send_uds([0x19, 0x01, status_mask])
+        result.validate()
+        return struct.unpack_from(">H", result.response, 4)[0]
+
+    def read_dtcs(self, status_mask: int = 0xFF) -> list[dict]:
+        """19 02: [{code, code_hex, name, status}, ...]."""
+        from framework.config import DTC_CODES
+
+        result = self.send_uds([0x19, 0x02, status_mask])
+        result.validate()
+        body = result.response[3:]
+        return [
+            {
+                "code": int.from_bytes(body[i:i + 3], "big"),
+                "code_hex": f"0x{int.from_bytes(body[i:i+3], 'big'):06X}",
+                "name": DTC_CODES.get(
+                    int.from_bytes(body[i:i + 3], "big"), "unknown"
+                ),
+                "status": body[i + 3],
+            }
+            for i in range(0, len(body) - 3, 4)
+        ]
+
+    def supported_dtcs(self) -> list[dict]:
+        """19 0A: whole DTC catalog with current status."""
+        from framework.config import DTC_CODES
+
+        result = self.send_uds([0x19, 0x0A])
+        result.validate()
+        body = result.response[3:]
+        return [
+            {
+                "code": int.from_bytes(body[i:i + 3], "big"),
+                "code_hex": f"0x{int.from_bytes(body[i:i+3], 'big'):06X}",
+                "name": DTC_CODES.get(
+                    int.from_bytes(body[i:i + 3], "big"), "unknown"
+                ),
+                "status": body[i + 3],
+            }
+            for i in range(0, len(body) - 3, 4)
+        ]
+
+    def dtc_extended_data(self, code: int) -> dict:
+        """19 06: extended data record (JSON) for one DTC."""
+        result = self.send_uds(
+            bytes([0x19, 0x06]) + code.to_bytes(3, "big") + bytes([0xFF])
+        )
+        result.validate()
+        return json.loads(result.response[7:].decode("utf-8"))
+
+    def clear_dtcs(self, group: int = 0xFFFFFF) -> DiagnosticResponse:
+        """14: clear DTCs (extended session is entered first)."""
+        self.set_session(0x03)
+        return self.send_uds(bytes([0x14]) + group.to_bytes(3, "big"))

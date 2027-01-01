@@ -119,6 +119,8 @@ DEFAULT_GID = "02:00:00:00:00:01"
 MAX_TCP_SOCKETS = 8
 MAX_DOIP_PAYLOAD = 8192  # advertised as entity max data size
 
+SID_CLEAR_DTC = 0x14
+SID_READ_DTC = 0x19
 SID_SESSION_CONTROL = 0x10
 SID_ECU_RESET = 0x11
 SID_READ_DID = 0x22
@@ -149,6 +151,7 @@ DID_DLT_LOGS = 0xF102
 DID_HEALTH_STATUS = 0xF103
 DID_NATIVE_APPS = 0xF104
 DID_NETWORK_MANAGEMENT = 0xF105
+DID_FAULT_MEMORY = 0xF106
 
 ROUTINE_RESTART_APPLICATION = 0xFF01
 ROUTINE_NATIVE_APP = 0xFF10
@@ -248,6 +251,7 @@ class DiagnosticManager:
         self._thread: threading.Thread | None = None
         self._udp_thread: threading.Thread | None = None
         self._network_manager = None
+        self._fault_memory = None
         self._restart_callback = None
         self._ecu_info = None
         self._clients: list[socket.socket] = []
@@ -260,6 +264,9 @@ class DiagnosticManager:
 
     def bind_native_app_manager(self, native_app_manager) -> None:
         self._native_apps = native_app_manager
+
+    def bind_fault_memory(self, fault_memory) -> None:
+        self._fault_memory = fault_memory
 
     def bind_network_manager(self, network_manager) -> None:
         self._network_manager = network_manager
@@ -726,6 +733,8 @@ class DiagnosticManager:
             return None
         sid = request[0]
         handler = {
+            SID_CLEAR_DTC: self._clear_dtc,
+            SID_READ_DTC: self._read_dtc,
             SID_SESSION_CONTROL: self._session_control,
             SID_ECU_RESET: self._ecu_reset,
             SID_READ_DID: self._read_did,
@@ -843,7 +852,96 @@ class DiagnosticManager:
                 else {"nm_state": "Unknown"}
             )
             return json.dumps(status).encode("utf-8")
+        if did == DID_FAULT_MEMORY:
+            status = (
+                self._fault_memory.status()
+                if self._fault_memory
+                else {"stored_dtcs": 0, "dtcs": [], "catalog": []}
+            )
+            return json.dumps(status).encode("utf-8")
         return None
+
+    def _read_dtc(self, session, request: bytes) -> bytes:
+        """UDS 0x19 ReadDTCInformation.
+
+        0x01 number by status mask, 0x02 DTCs by status mask,
+        0x06 extended data record (JSON), 0x0A supported DTCs.
+        """
+        if self._fault_memory is None:
+            return self._negative(SID_READ_DTC, NRC_CONDITIONS_NOT_CORRECT)
+        if len(request) < 2:
+            return self._negative(
+                SID_READ_DTC, NRC_INCORRECT_MESSAGE_LENGTH
+            )
+        subfunction = request[1] & 0x7F
+        from ecu.fault_memory.fault_memory import (
+            DTC_FORMAT_ISO_14229,
+            STATUS_AVAILABILITY_MASK,
+        )
+
+        if subfunction in (0x01, 0x02):
+            if len(request) < 3:
+                return self._negative(
+                    SID_READ_DTC, NRC_INCORRECT_MESSAGE_LENGTH
+                )
+            dtcs = self._fault_memory.dtcs_by_status_mask(request[2])
+            if subfunction == 0x01:
+                return (
+                    bytes([0x59, 0x01, STATUS_AVAILABILITY_MASK,
+                           DTC_FORMAT_ISO_14229])
+                    + struct.pack(">H", len(dtcs))
+                )
+            body = b"".join(
+                entry["code"].to_bytes(3, "big")
+                + bytes([entry["status"]])
+                for entry in dtcs
+            )
+            return bytes([0x59, 0x02, STATUS_AVAILABILITY_MASK]) + body
+        if subfunction == 0x06:
+            if len(request) < 6:
+                return self._negative(
+                    SID_READ_DTC, NRC_INCORRECT_MESSAGE_LENGTH
+                )
+            code = int.from_bytes(request[2:5], "big")
+            record = request[5]
+            data = self._fault_memory.extended_data(code)
+            if data is None:
+                return self._negative(SID_READ_DTC, NRC_REQUEST_OUT_OF_RANGE)
+            return (
+                bytes([0x59, 0x06])
+                + code.to_bytes(3, "big")
+                + bytes([data["status"], record])
+                + json.dumps(data).encode("utf-8")
+            )
+        if subfunction == 0x0A:
+            body = b"".join(
+                entry["code"].to_bytes(3, "big")
+                + bytes([entry["status"]])
+                for entry in self._fault_memory.supported_dtcs()
+            )
+            return bytes([0x59, 0x0A, STATUS_AVAILABILITY_MASK]) + body
+        return self._negative(
+            SID_READ_DTC, NRC_SUBFUNCTION_NOT_SUPPORTED
+        )
+
+    def _clear_dtc(self, session, request: bytes) -> bytes:
+        """UDS 0x14 ClearDiagnosticInformation (extended session)."""
+        if len(request) < 4:
+            return self._negative(
+                SID_CLEAR_DTC, NRC_INCORRECT_MESSAGE_LENGTH
+            )
+        if session.session != SESSION_EXTENDED:
+            return self._negative(
+                SID_CLEAR_DTC, NRC_CONDITIONS_NOT_CORRECT
+            )
+        if self._fault_memory is None:
+            return self._negative(
+                SID_CLEAR_DTC, NRC_CONDITIONS_NOT_CORRECT
+            )
+        group = int.from_bytes(request[1:4], "big")
+        if not self._fault_memory.clear(group):
+            return self._negative(SID_CLEAR_DTC, NRC_REQUEST_OUT_OF_RANGE)
+        return bytes([0x54])
 
     def _security_access(
         self, session: _TesterSession, request: bytes
@@ -874,6 +972,10 @@ class DiagnosticManager:
             session.pending_seed = None
             if key != expected:
                 self._log("security access: invalid key")
+                if self._fault_memory is not None:
+                    self._fault_memory.report(
+                        0xE40001, "invalid security key"
+                    )
                 return self._negative(
                     SID_SECURITY_ACCESS, NRC_INVALID_KEY
                 )
