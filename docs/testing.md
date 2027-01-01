@@ -163,7 +163,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (94 tests)
+## Test inventory (95 tests)
 
 ### `tests/platform/` — marker `platform` (7)
 
@@ -365,7 +365,7 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 94 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 95 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
 | `target` fixture, roles instead of addresses | `BaseTestCase`/`EcuApiWrapper`: tests use only `self.<name>`; main `ecu` fixture bound automatically |

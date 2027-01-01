@@ -179,6 +179,20 @@ class EcuApiWrapper:
     def sd_port(self) -> int:
         return self.ecu.sd_port
 
+    def ping_ecu(self, timeout_s: float = 1.0) -> bool:
+        """ECU application ping: DoIP vehicle identification request.
+
+        True when the ECU answers (awake); False when asleep or
+        unreachable.  (ICMP still answers in Sleep because the
+        container/host OS stays up.)
+        """
+        from clients.diagnostic_client import udp_request
+
+        return udp_request(
+            self.ecu_host, self.config.diagnostic_port, 0x0001,
+            timeout=timeout_s,
+        ) is not None
+
     # -- convenience API shortcuts ---------------------------------------
     def send_uds(self, request):
         """Send UDS via DiagnosticManager; returns the response."""

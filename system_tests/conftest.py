@@ -130,6 +130,18 @@ def pytest_configure(config):
         )
         # JUnit XML results in the output folder by default;
         # an explicit --junitxml still wins.
+        # NM3 keep-alive is owned by the framework (not CI): start
+        # sending the valid payload as soon as the framework loads,
+        # so a sleeping ECU wakes and stays awake; tests control it
+        # via self.nm_manager.stop_keepalive()/start_keepalive().
+        from framework.config import EcuConfig
+        from framework.nm_manager import NmManager
+
+        nm_config = EcuConfig.from_env(
+            ecu_ip=config._ecu_target_config.host
+        )
+        config._ecu_nm_manager = NmManager(nm_config)
+        config._ecu_nm_manager.start_keepalive()
         # Whole-execution DLT + tcpdump recording into output/.
         config._ecu_recorder = ExecutionRecorder(
             config._ecu_target_config.host, 3490, output_dir
@@ -215,7 +227,7 @@ def ecu_config(target_config):
 
 
 @pytest.fixture(scope="session")
-def nm_manager(ecu_config):
+def nm_manager(request, ecu_config):
     """NM3 manager; its keep-alive keeps the ECU awake all session.
 
     The framework must always send the valid NM payload, otherwise
@@ -224,8 +236,10 @@ def nm_manager(ecu_config):
     """
     from framework.nm_manager import NmManager
 
-    manager = NmManager(ecu_config)
-    manager.start_keepalive()
+    manager = getattr(request.config, "_ecu_nm_manager", None)
+    if manager is None:
+        manager = NmManager(ecu_config)
+        manager.start_keepalive()
     yield manager
     manager.close()
 
