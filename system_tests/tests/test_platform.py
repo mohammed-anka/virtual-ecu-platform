@@ -2,7 +2,11 @@
 
 import pytest
 
-pytestmark = pytest.mark.platform
+pytestmark = [
+    pytest.mark.platform,
+    pytest.mark.requires_capability("diagnostics", "dlt_logs"),
+    pytest.mark.test_properties(test_type="integration"),
+]
 
 EXPECTED_APPS = {
     "dlt_manager",

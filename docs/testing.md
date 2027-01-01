@@ -7,21 +7,36 @@ code. If the ECU and a client shared code, a protocol bug could
 cancel itself out — they deliberately do not. The protocol reference
 both sides are written against is [protocols.md](protocols.md).
 
+The framework is modelled on Eclipse S-CORE's ITF (Integration
+Testing Framework): a test says what it needs (capabilities, roles)
+and the target profile decides how the ECU is reached and who
+starts/stops it. See [ITF feature mapping](#itf-feature-mapping)
+for what was adopted, what was not, and why.
+
 ## Layout
 
 ```
 system_tests/
-├── conftest.py            env config, fixtures, wait-for-Running
+├── conftest.py            pytest adapter: options, gating, fixtures,
+│                          traceability properties, evidence hooks
 ├── pytest.ini             testpaths, markers, strict-markers
 ├── requirements.txt       pytest>=8.0 (only dependency)
+├── framework/             ITF-style core (test-side only, no ecu/ imports)
+│   ├── targets.py         target profiles, capabilities, lifecycle,
+│   │                      bring-up probe, plan, role factories
+│   ├── logs.py            DLT capture/query over DID 0xF102
+│   ├── evidence.py        evidence.json/html (+ plan/events at full)
+│   └── cli.py             validate/plan/doctor/up/down/test
 ├── clients/
 │   ├── diagnostic_client.py   UDS/DoIP client + NegativeResponse
 │   ├── someip_client.py       SOME/IP client (retrying UDP calls)
 │   └── sd_client.py           SD client; also receives notifications
 ├── tests/
 │   ├── test_platform.py       7 tests, marker: platform
-│   ├── test_diagnostics.py    11 tests, marker: diagnostics
-│   └── test_someip_and_sd.py  9 tests, markers: someip + sd
+│   ├── test_diagnostics.py    26 tests, marker: diagnostics
+│   ├── test_someip_and_sd.py  9 tests, markers: someip + sd
+│   ├── test_native_apps.py    9 tests, marker: native
+│   └── test_framework.py      11 tests, marker: framework (10 offline)
 └── README.md              short run reference
 ```
 
@@ -35,16 +50,50 @@ system_tests/
 | `ECU_SD_PORT` | `30490` | SOME/IP-SD UDP port |
 | `ECU_WAIT_TIMEOUT` | `60` | Seconds to wait for ECU boot |
 | `ECU_REQUIRE_NATIVE_APPS` | unset | `1` = missing/incompatible native apps fail instead of skip (set in CI) |
+| `ECU_TARGET` | `external` | Target profile: `external`, `docker`, `local`, `remote` |
+| `ECU_ARTIFACTS` | `standard` | Evidence level: `none`, `standard`, `full` |
+| `ECU_ARTIFACTS_DIR` | `itf-run/` | Evidence run directory |
+
+Command-line equivalents (`--ecu-target`, `--ecu-host`,
+`--ecu-diag-port`, `--ecu-someip-port`, `--ecu-sd-port`,
+`--ecu-keep-target`, `--ecu-artifacts`, `--ecu-artifacts-dir`)
+override the environment, which overrides profile defaults.
+`pytest --ecu-plan` prints the bring-up plan and runs nothing;
+`--ecu-strict-gating` fails collection instead of skipping when a
+capability is missing.
+
+## Target profiles and capabilities
+
+| Profile | Lifecycle | Default host | Capabilities |
+| --- | --- | --- | --- |
+| `external` (default) | none — ECU already running (CI) | `172.28.0.10` | diagnostics, someip, sd, dlt_logs, native_apps |
+| `docker` | framework runs compose up/down | `172.28.0.10` | network set + `lifecycle` |
+| `local` | framework spawns/stops ECU process | `127.0.0.1` | network set + `lifecycle` |
+| `remote` | none — bench/lab ECU | `ECU_HOST` (required) | network set |
+
+Bring-up is observe-before-act: an owned lifecycle is only started
+if the probe (TesterPresent + DID `0xF100` = `Running`) does not
+already answer. Tests declare needs with
+`@pytest.mark.requires_capability("diagnostics", ...)` and are
+skipped on profiles that do not offer them. No profile offers
+`exec`/`ssh`/`file_transfer` (the ECU has no shell; tests stay
+black-box) or `tls` (plain DoIP only, by design).
+`@pytest.mark.test_properties(fully_verifies=..., test_type=...)`
+is written to JUnit XML properties and the evidence report,
+together with the active profile/host.
 
 ## Fixtures (`conftest.py`)
 
 | Fixture | Scope | Provides |
 | --- | --- | --- |
-| `ecu_host`, `diag_port`, `someip_port`, `sd_port` | session | Env-derived connection parameters |
-| `ecu_ready` | session, autouse | Blocks until TesterPresent answers **and** DID `0xF100` reports `Running`; retries every 0.5 s up to `ECU_WAIT_TIMEOUT`, then fails the session with the last error |
+| `target_config` | session | Resolved/validated profile (host, ports, lifecycle, capabilities) |
+| `target` | session | Live `EcuTarget`: bring-up + probe + teardown; role factories `target.diag()/.someip()/.sd()/.dlt_logs()`, `restart()` where the profile owns lifecycle |
+| `ecu_host`, `diag_port`, `someip_port`, `sd_port` | session | Connection parameters from the target config (compatibility) |
+| `ecu_ready` | session | Added to every non-`offline` test; the target probe blocks until TesterPresent answers **and** DID `0xF100` reports `Running` (retry 0.5 s up to `ECU_WAIT_TIMEOUT`) |
 | `diag` | function | Connected `DiagnosticClient` (fresh session/security state per test), closed after |
 | `someip` | function | `SomeIpClient` for VehicleService method calls |
 | `sd` | function | `SdClient` for discovery/subscription; receives event notifications on the same socket |
+| `dlt_capture` | function | DLT baseline before the test; `stop()` diffs DID `0xF102`, `query(context=/level=/contains=)`, `assert_contains(...)` |
 | `native_cpu_burnout` | function | `cpu_burnout` entry from DID `0xF104`; skips locally with build instructions if absent/incompatible, fails if `ECU_REQUIRE_NATIVE_APPS=1` |
 
 Client highlights: `DiagnosticClient.request()` raises
@@ -58,7 +107,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (51 tests)
+## Test inventory (62 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -135,6 +184,22 @@ Native tests skip locally when the payload is not installed (see
 `native_cpu_burnout` fixture); in CI `ECU_REQUIRE_NATIVE_APPS=1`
 makes absence a failure.
 
+### `tests/test_framework.py` — marker `framework` (11, 10 offline)
+
+| Test | Verifies |
+| --- | --- |
+| `test_default_profile_is_external_fixed_ip` | Default profile/host/lifecycle/capabilities |
+| `test_profiles_offer_expected_capabilities` | Profile set; lifecycle only on docker/local; no exec/ssh/tls anywhere |
+| `test_env_and_explicit_overrides_win_over_profile` | CLI > env > profile precedence |
+| `test_remote_profile_requires_host` | Remote without `ECU_HOST` rejected; with host resolves |
+| `test_invalid_profile_and_port_rejected_before_bring_up` | Validation fails before touching hardware |
+| `test_capability_gating_and_plan` | Missing-capability computation; deterministic JSON plan |
+| `test_restart_without_lifecycle_capability_is_refused` | External target cannot be restarted by the framework |
+| `test_dlt_log_filter_and_capture_diff` | DLT filter + baseline/diff capture |
+| `test_evidence_levels_write_json_and_html` | Evidence levels and artifact files |
+| `test_cli_validate_and_plan` | `framework` CLI validate/plan, invalid target exit code |
+| `test_target_roles_and_dlt_capture` | Online: target roles + DLT capture against the ECU |
+
 Tests are order-independent and leave the vehicle stopped
 (cruise target reset to 0) so the suite can run repeatedly against
 the same ECU instance.
@@ -170,6 +235,21 @@ cd .. && ECU_NATIVE_APPS_DIR=$PWD/native_apps/build/linux-x86_64/dist \
 cd system_tests && ECU_HOST=127.0.0.1 ECU_REQUIRE_NATIVE_APPS=1 pytest -v
 ```
 
+Framework-managed targets (no manual ECU start):
+
+```bash
+cd system_tests
+pytest --ecu-target=local -v    # spawn ECU process, tear down after
+pytest --ecu-target=docker -v   # compose up/down around the session
+pytest -m offline -v            # framework tests only, no ECU needed
+python3 -m framework plan --target local    # validate/plan/doctor/up/down/test
+python3 -m framework test --target local -- -m diagnostics
+```
+
+Every run writes evidence (`itf-run/evidence.json` +
+`evidence.html`; `--ecu-artifacts=full` adds `plan.json` and
+`events.jsonl`, `none` disables). JUnit XML is unchanged.
+
 Subsets: `pytest -m diagnostics`, `pytest -m platform`, `pytest -m native`,
 `pytest -m someip`, or a single test
 `pytest tests/test_platform.py::test_ecu_booted_to_running -v`.
@@ -190,6 +270,50 @@ Markers are declared in `pytest.ini` and enforced with
    client in `clients/`, implemented from [protocols.md](protocols.md).
 6. Update the inventory table above and, if behaviour changed, the
    relevant docs (see [../AGENTS.md](../AGENTS.md)).
+7. Declare what the test needs: area marker +
+   `requires_capability(...)`, and `test_properties(...)` when it
+   verifies a named requirement. Never hard-code addresses or
+   lifecycle handling in a test — that is the profile's job.
+
+## ITF feature mapping
+
+Adopted from Eclipse S-CORE ITF (pytest-based, target-agnostic,
+capability model with Docker/QEMU/hardware plugins, DLT and
+traceability plugins, JUnit results):
+
+| ITF feature | Here |
+| --- | --- |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 62 tests on each |
+| Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
+| Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
+| `target` fixture, roles instead of addresses | `target` fixture with `diag()/someip()/sd()/dlt_logs()` roles; old fixtures kept |
+| DLT plugin (capture/query) | `dlt_capture` fixture over DID `0xF102` (our DLT is DLT-style, no daemon wire protocol) |
+| Attribute plugin (traceability in JUnit XML) | `test_properties` marker → JUnit properties + evidence |
+| Target file + overrides, plan/validate before hardware | Profiles + env/CLI overrides; `--ecu-plan`, `framework validate/plan/doctor` |
+| Evidence artifacts (`evidence.html/json`, levels) | `itf-run/` evidence at `none`/`standard`/`full` |
+| CLI lifecycle (`up/down/test`) | `python3 -m framework up/down/test` (docker target; local `up` leaves the process running) |
+
+Not adopted, deliberately:
+
+- **Bazel `py_itf_test` / `itf_target` build integration** — this
+  repo has no Bazel; GitHub Actions + pytest is the runner. Adding
+  Bazel for one ECU would be weight without benefit.
+- **OCTO planner, capability contracts/packs, target-file YAML** —
+  ITF composes arbitrary targets from self-describing parts; we
+  have one ECU and four profiles, so a validated profile table
+  gives the same guarantees without a planner.
+- **QEMU/SSH/serial packs, exec/file-transfer capabilities** — the
+  ECU image is Docker/local-process and has no shell; QEMU is a
+  documented sketch. If a QEMU/bench target becomes real, it lands
+  as a new profile first.
+- **pcap capture, core-dump extraction, requirement-database
+  traceability** — no current need; listed as roadmap below.
+
+Roadmap candidates (not in this change): QEMU profile when the
+QEMU image is real; pcap capture around SOME/IP-SD; per-test ECU
+restart/isolation using the `lifecycle` capability; evidence
+upload in CI artifacts; requirement IDs in `test_properties`
+once requirements exist as data.
 
 ## CI behaviour
 

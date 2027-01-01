@@ -1,105 +1,218 @@
-"""Pytest configuration for the virtual ECU system tests.
+"""Pytest adapter for the virtual ECU system tests (ITF-style).
 
-The ECU under test is reached over ethernet/IP, exactly like a real ECU
-on a vehicle network:
+Modelled on Eclipse S-CORE ITF: tests say what they need
+(capabilities, roles) and the target profile decides how the ECU is
+reached and who starts/stops it.
 
-    ECU_HOST        ECU IP address   (default 172.28.0.10, the fixed
-                                      docker-compose address)
-    ECU_DIAG_PORT   UDS diagnostics  (default 13400/tcp)
-    ECU_SOMEIP_PORT SOME/IP service  (default 30501/udp)
-    ECU_SD_PORT     SOME/IP-SD       (default 30490/udp)
-    ECU_WAIT_TIMEOUT  seconds to wait for the ECU to boot (default 60)
-    ECU_REQUIRE_NATIVE_APPS
-                      "1" makes missing/incompatible native apps a
-                      failure instead of a skip (set in CI, where the
-                      image is built with native apps included)
+    pytest                              # external target (default,
+                                        # ECU already running, CI)
+    pytest --ecu-target=docker          # framework: compose up/down
+    pytest --ecu-target=local           # framework: spawn ECU process
+    ECU_HOST=192.168.1.50 pytest --ecu-target=remote
+    pytest --ecu-plan                   # print bring-up plan, run nothing
+    pytest --ecu-artifacts=full         # evidence + plan + events
+    pytest -m diagnostics               # marker subsets (unchanged)
 
-In CI the GitHub Actions workflow starts the ECU image with
-docker compose and then runs pytest with ECU_HOST=172.28.0.10.
-Locally you can point ECU_HOST at 127.0.0.1 if the ECU runs on your
-workstation (published ports or ``image/run_ecu.sh --local``).
+Environment variables keep their historical names and override
+profile defaults: ECU_TARGET, ECU_HOST, ECU_DIAG_PORT,
+ECU_SOMEIP_PORT, ECU_SD_PORT, ECU_WAIT_TIMEOUT,
+ECU_REQUIRE_NATIVE_APPS, ECU_ARTIFACTS, ECU_ARTIFACTS_DIR.
+
+Capability gating: ``@pytest.mark.requires_capability("lifecycle")``
+skips a test when the active profile does not offer it (ITF
+``@requires_capabilities``); ``--ecu-strict-gating`` turns that into
+a collection error.  Traceability: ``@pytest.mark.test_properties(
+fully_verifies="...", test_type="...")`` is written into JUnit XML
+properties and the evidence report (ITF attribute plugin).
+
+Offline framework tests (``@pytest.mark.offline``) do not need a
+running ECU and are exempt from the wait-for-Running fixture.
 """
 
 from __future__ import annotations
 
+import json
 import os
-import time
 
 import pytest
 
-from clients.diagnostic_client import DiagnosticClient
-from clients.sd_client import SdClient
-from clients.someip_client import SomeIpClient
+from framework.evidence import ARTIFACT_LEVELS, EvidenceRecorder, TestRecord
+from framework.logs import DltLogCapture
+from framework.targets import EcuTarget, resolve_target
+
+# ------------------------------------------------------------------
+# Options
+# ------------------------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def ecu_host() -> str:
-    return os.environ.get("ECU_HOST", "172.28.0.10")
-
-
-@pytest.fixture(scope="session")
-def diag_port() -> int:
-    return int(os.environ.get("ECU_DIAG_PORT", "13400"))
-
-
-@pytest.fixture(scope="session")
-def someip_port() -> int:
-    return int(os.environ.get("ECU_SOMEIP_PORT", "30501"))
-
-
-@pytest.fixture(scope="session")
-def sd_port() -> int:
-    return int(os.environ.get("ECU_SD_PORT", "30490"))
-
-
-@pytest.fixture(scope="session", autouse=True)
-def ecu_ready(ecu_host: str, diag_port: int) -> None:
-    """Wait until the ECU answers TesterPresent and reports Running."""
-    timeout = float(os.environ.get("ECU_WAIT_TIMEOUT", "60"))
-    deadline = time.monotonic() + timeout
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            with DiagnosticClient(
-                ecu_host, diag_port, timeout=2.0
-            ) as client:
-                client.tester_present()
-                state = client.read_did_json(0xF100)
-                if state.get("state") == "Running":
-                    return
-                last_error = RuntimeError(f"ECU state is {state}")
-        except Exception as exc:  # noqa: BLE001 - retry until deadline
-            last_error = exc
-        time.sleep(0.5)
-    raise RuntimeError(
-        f"ECU at {ecu_host}:{diag_port} not ready within {timeout}s: "
-        f"{last_error}"
+def pytest_addoption(parser):
+    group = parser.getgroup("ecu", "virtual ECU target (ITF-style)")
+    group.addoption(
+        "--ecu-target", default=None,
+        help="target profile: external (default), docker, local, remote",
+    )
+    group.addoption("--ecu-host", default=None, help="ECU host/IP")
+    group.addoption("--ecu-diag-port", type=int, default=None)
+    group.addoption("--ecu-someip-port", type=int, default=None)
+    group.addoption("--ecu-sd-port", type=int, default=None)
+    group.addoption(
+        "--ecu-keep-target", action="store_true",
+        help="leave an owned target running after the session",
+    )
+    group.addoption(
+        "--ecu-plan", action="store_true",
+        help="print the target bring-up plan and run nothing",
+    )
+    group.addoption(
+        "--ecu-strict-gating", action="store_true",
+        help="fail collection instead of skipping when a test "
+        "requires a capability the target does not offer",
+    )
+    group.addoption(
+        "--ecu-artifacts", default=None, choices=ARTIFACT_LEVELS,
+        help="evidence level: none, standard (default), full",
+    )
+    group.addoption(
+        "--ecu-artifacts-dir", default=None,
+        help="evidence run directory (default: itf-run/)",
     )
 
 
+def _config_from_pytest(config):
+    return resolve_target(
+        config.getoption("--ecu-target"),
+        host=config.getoption("--ecu-host"),
+        diag_port=config.getoption("--ecu-diag-port"),
+        someip_port=config.getoption("--ecu-someip-port"),
+        sd_port=config.getoption("--ecu-sd-port"),
+        keep_target=config.getoption("--ecu-keep-target"),
+    )
+
+
+def pytest_configure(config):
+    config._ecu_target_config = _config_from_pytest(config)
+    level = (
+        config.getoption("--ecu-artifacts")
+        or os.environ.get("ECU_ARTIFACTS")
+        or "standard"
+    )
+    config._ecu_evidence = EvidenceRecorder(
+        plan=config._ecu_target_config.plan(), level=level
+    )
+    if config.getoption("--ecu-plan"):
+        print(json.dumps(config._ecu_target_config.plan(), indent=2))
+        pytest.exit("ecu plan printed; no tests run", returncode=0)
+
+
+# ------------------------------------------------------------------
+# Collection: capability gating + offline exemption
+# ------------------------------------------------------------------
+
+
+def _required_capabilities(item) -> list:
+    required = []
+    for mark in item.iter_markers("requires_capability"):
+        required.extend(mark.args)
+    return required
+
+
+def pytest_collection_modifyitems(config, items):
+    target_config = config._ecu_target_config
+    strict = config.getoption("--ecu-strict-gating")
+    for item in items:
+        missing = target_config.missing_capabilities(
+            _required_capabilities(item)
+        )
+        if missing:
+            reason = (
+                f"target profile {target_config.profile!r} does not "
+                f"offer capabilities {list(missing)}"
+            )
+            if strict:
+                raise pytest.UsageError(
+                    f"{item.nodeid}: {reason} (--ecu-strict-gating)"
+                )
+            item.add_marker(pytest.mark.skip(reason=reason))
+        if "offline" not in item.keywords:
+            item.fixturenames.append("ecu_ready")
+
+
+# ------------------------------------------------------------------
+# Fixtures: target + roles (back-compatible names kept)
+# ------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def target_config(request):
+    return request.config._ecu_target_config
+
+
+@pytest.fixture(scope="session")
+def target(target_config):
+    """The live ECU target: bring-up, probe, teardown (ITF target)."""
+    ecu_target = EcuTarget(target_config).bring_up()
+    yield ecu_target
+    ecu_target.teardown()
+
+
+@pytest.fixture(scope="session")
+def ecu_host(target_config) -> str:
+    return target_config.host
+
+
+@pytest.fixture(scope="session")
+def diag_port(target_config) -> int:
+    return target_config.diag_port
+
+
+@pytest.fixture(scope="session")
+def someip_port(target_config) -> int:
+    return target_config.someip_port
+
+
+@pytest.fixture(scope="session")
+def sd_port(target_config) -> int:
+    return target_config.sd_port
+
+
+@pytest.fixture(scope="session")
+def ecu_ready(target) -> None:
+    """ECU answers TesterPresent and reports Running (via target)."""
+    # bring_up() already probed; keep the named fixture for compat.
+    return None
+
+
 @pytest.fixture()
-def diag(ecu_host: str, diag_port: int):
-    client = DiagnosticClient(ecu_host, diag_port).connect()
+def diag(target):
+    client = target.diag()
     yield client
     client.close()
 
 
 @pytest.fixture()
-def someip(ecu_host: str, someip_port: int):
-    client = SomeIpClient(ecu_host, someip_port)
+def someip(target):
+    client = target.someip()
     yield client
     client.close()
 
 
 @pytest.fixture()
-def sd(ecu_host: str, sd_port: int):
-    client = SdClient(ecu_host, sd_port)
+def sd(target):
+    client = target.sd()
     yield client
     client.close()
 
 
 @pytest.fixture()
-def native_cpu_burnout(diag):
+def dlt_capture(target):
+    """DLT log capture around one test (ITF DLT plugin role)."""
+    capture = DltLogCapture(target).start()
+    yield capture
+    capture.stop()
+
+
+@pytest.fixture()
+def native_cpu_burnout(diag, target_config):
     """cpu_burnout app info from DID 0xF104.
 
     Locally (no Docker image / native build) the app may be absent:
@@ -127,7 +240,87 @@ def native_cpu_burnout(diag):
             f"platform is {status['platform']}"
         )
     if problem:
-        if os.environ.get("ECU_REQUIRE_NATIVE_APPS") == "1":
+        if target_config.require_native_apps:
             pytest.fail(problem)
         pytest.skip(problem)
     return app
+
+
+# ------------------------------------------------------------------
+# Traceability properties + evidence
+# ------------------------------------------------------------------
+
+
+def _traceability_properties(item) -> dict:
+    properties = {}
+    for mark in item.iter_markers("test_properties"):
+        properties.update(mark.kwargs)
+    target_config = item.config._ecu_target_config
+    properties.setdefault("ecu_target_profile", target_config.profile)
+    properties.setdefault("ecu_host", target_config.host)
+    return properties
+
+
+def pytest_runtest_setup(item):
+    # JUnit XML properties (ITF attribute-plugin equivalent); must
+    # be on the item before the test runs for junitxml to pick up.
+    for key, value in _traceability_properties(item).items():
+        if not any(k == key for k, _ in item.user_properties):
+            item.user_properties.append((key, str(value)))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    if report.when != "call" and not (
+        report.when == "setup" and report.skipped
+    ):
+        return
+    properties = _traceability_properties(item)
+    item.config._ecu_evidence.record(
+        TestRecord(
+            nodeid=item.nodeid,
+            outcome=report.outcome,
+            duration_s=getattr(report, "duration", 0.0),
+            markers=sorted(
+                m.name for m in item.iter_markers()
+                if m.name not in ("parametrize",)
+            ),
+            capabilities=_required_capabilities(item),
+            properties=properties,
+            message=str(report.longrepr)[:500]
+            if report.failed else "",
+        )
+    )
+
+
+def pytest_sessionfinish(session, exitstatus):
+    config = session.config
+    recorder = getattr(config, "_ecu_evidence", None)
+    if (
+        recorder is None
+        or recorder.level == "none"
+        or config.option.collectonly
+    ):
+        return
+    directory = (
+        config.getoption("--ecu-artifacts-dir")
+        or os.environ.get("ECU_ARTIFACTS_DIR")
+        or "itf-run"
+    )
+    written = recorder.write(directory)
+    config._ecu_evidence_paths = [str(p) for p in written]
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    target_config = getattr(config, "_ecu_target_config", None)
+    if target_config is not None:
+        terminalreporter.write_line(
+            f"ecu target: {target_config.profile} "
+            f"({target_config.host}, lifecycle="
+            f"{target_config.lifecycle}, capabilities="
+            f"{sorted(target_config.capabilities)})"
+        )
+    for path in getattr(config, "_ecu_evidence_paths", []):
+        terminalreporter.write_line(f"ecu evidence: {path}")

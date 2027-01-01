@@ -41,7 +41,7 @@ against it.
 | `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
 | `ecu/main.py` | Boot: state → execution manager → offer services → Running |
 | `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
-| `system_tests/` | pytest framework + independent protocol clients |
+| `system_tests/` | ITF-style pytest framework (62 tests: target profiles, capability gating, evidence) + independent protocol clients |
 | `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
 | `docs/` | Full documentation: architecture, diagrams, protocols, testing, extending |
 
@@ -84,7 +84,11 @@ pytest -v                     # against 172.28.0.10 (Docker ECU)
 ECU_HOST=127.0.0.1 pytest -v  # against a local ECU process
 ```
 
-The fixtures wait until the ECU reports state `Running`, then exercise
+The framework is ITF-style (modelled on Eclipse S-CORE ITF): target
+profiles (`external` default, `docker`, `local`, `remote`),
+capability gating, DLT log capture and run evidence in
+`system_tests/itf-run/`. The fixtures wait until the ECU reports
+state `Running`, then exercise
 service discovery, SOME/IP method calls and events, UDS sessions /
 security access / negative responses, DLT log retrieval, and
 execution-manager restart behaviour, and on-target native apps

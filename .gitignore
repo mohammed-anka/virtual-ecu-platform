@@ -11,3 +11,7 @@ persistency.json
 .DS_Store
 
 native_apps/build/
+
+# ITF-style evidence run directory
+system_tests/itf-run/
+itf-run/

@@ -1,9 +1,15 @@
 # ECU System Tests
 
-Black-box system tests for the virtual ECU. The tests talk to the ECU
-over ethernet/IP only — DoIP diagnostics (TCP+UDP, ISO 13400-2:2019), SOME/IP (UDP) and
-SOME/IP-SD (UDP) — using test-side clients in `clients/` that implement
-the wire protocols independently of the ECU code.
+Black-box system tests for the virtual ECU (62 tests). The tests talk
+to the ECU over ethernet/IP only — plain DoIP diagnostics (TCP+UDP,
+ISO 13400-2:2019, no TLS by design), SOME/IP (UDP) and SOME/IP-SD
+(UDP) — using test-side clients in `clients/` that implement the wire
+protocols independently of the ECU code.
+
+The framework is ITF-style (modelled on Eclipse S-CORE ITF): tests
+declare capabilities, target profiles decide how the ECU is reached
+and who starts/stops it, and every run writes evidence. See
+`docs/testing.md` for the full mapping.
 
 ## Run against the Docker ECU (default)
 
@@ -39,6 +45,22 @@ ECU_HOST=127.0.0.1 ECU_REQUIRE_NATIVE_APPS=1 pytest -v   # terminal 2
 In Docker/CI the image contains the payload and
 `ECU_REQUIRE_NATIVE_APPS=1` makes its absence a failure, not a skip.
 
+## Target profiles (ITF-style)
+
+```bash
+cd system_tests
+pytest -v                       # external: ECU already running (default, CI)
+pytest --ecu-target=docker -v   # framework: docker compose up/down
+pytest --ecu-target=local -v    # framework: spawn/stop ECU process
+ECU_HOST=192.168.1.50 pytest --ecu-target=remote -v   # bench ECU
+pytest --ecu-plan               # print bring-up plan, run nothing
+pytest -m offline -v            # framework tests, no ECU needed
+python3 -m framework plan --target local   # validate/plan/doctor/up/down/test
+```
+
+Evidence lands in `itf-run/evidence.json` + `evidence.html`
+(`--ecu-artifacts=none|standard|full`).
+
 ## Configuration
 
 | Variable          | Default       | Meaning                  |
@@ -49,14 +71,18 @@ In Docker/CI the image contains the payload and
 | `ECU_SD_PORT`     | `30490`       | SOME/IP-SD (UDP)         |
 | `ECU_WAIT_TIMEOUT`| `60`          | boot wait timeout (s)    |
 | `ECU_REQUIRE_NATIVE_APPS` | unset | `1` = native apps must be present (CI) |
+| `ECU_TARGET`      | `external`    | profile: external/docker/local/remote |
+| `ECU_ARTIFACTS`   | `standard`    | evidence level: none/standard/full |
 
 ## Layout
 
-- `conftest.py` — ECU connection fixtures + wait-for-Running
+- `conftest.py` — pytest adapter: options, capability gating, fixtures, evidence
+- `framework/` — ITF-style core: target profiles/lifecycle, DLT capture, evidence, CLI
 - `clients/` — diagnostic / SOME/IP / SD test clients
 - `tests/test_platform.py` — boot state, execution manager, DLT, health
 - `tests/test_diagnostics.py` — DoIP identification/routing/alive check/ACK-NACK, UDS services, security access, NRCs
 - `tests/test_someip_and_sd.py` — discovery, method calls, events
 - `tests/test_native_apps.py` — on-target `cpu_burnout` via RoutineControl `0xFF10` / DID `0xF104`
+- `tests/test_framework.py` — framework profiles/gating/evidence (mostly offline)
 
 Select subsets with markers, e.g. `pytest -m diagnostics`.
