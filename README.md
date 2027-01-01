@@ -41,7 +41,7 @@ against it.
 | `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
 | `system_tests/` | pytest framework + independent protocol clients |
 | `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
-| `docs/architecture.md` | Boot sequence, state machine, protocols, addressing |
+| `docs/` | Full documentation: architecture, diagrams, protocols, testing, extending |
 
 ECU code is **Python 3.11+ standard library only**, so the image stays
 tiny and boots instantly.
@@ -131,8 +131,12 @@ responses carry standard NRCs.
 - **New system test:** drop a `test_*.py` in `system_tests/tests/` and
   use the `diag` / `someip` / `sd` fixtures.
 
-See [docs/architecture.md](docs/architecture.md) for the boot sequence,
-state machine, wire formats and addressing details.
+## Documentation
+
+Full documentation lives in [`docs/`](docs/README.md): getting
+started, architecture, state and flow diagrams, component deep
+dives, wire-format reference, testing guide and extension guide.
+AI agents should start with [AGENTS.md](AGENTS.md).
 
 ## License
 

@@ -1,0 +1,121 @@
+# AGENTS.md — Guidance for AI Agents
+
+Instructions for AI agents (and humans) modifying this repository.
+Read this first, then [docs/README.md](docs/README.md).
+
+## What this product is
+
+A virtual automotive ECU: AUTOSAR Adaptive–flavoured platform
+software (Execution/State/Health Managers, SOME/IP + SOME/IP-SD,
+UDS diagnostics, DLT logging, Persistency) in dependency-free
+Python, packaged as a Linux Docker image at fixed IP
+**172.28.0.10**, plus a black-box pytest system-test framework that
+tests it over Ethernet/IP locally and in GitHub Actions.
+
+## Repository map
+
+| Path | Contents |
+| --- | --- |
+| `ecu/main.py` | `VirtualEcu`: constructs/wires components, boot/shutdown, signals |
+| `ecu/config.py`, `ecu/config/ecu_config.json` | Config loading, env overrides; identity/network/services/app graph |
+| `ecu/execution_manager/` | Dependency-ordered app lifecycle, restart |
+| `ecu/state_manager/` | ECU state machine Off/Startup/Running/Update/Shutdown |
+| `ecu/someip/` | VehicleService `0x1234` (UDP 30501) + vehicle simulation |
+| `ecu/someip_sd/` | Service discovery (UDP 30490), TTL registry |
+| `ecu/diagnostic_manager/` | UDS over DoIP framing (TCP 13400) |
+| `ecu/dlt_manager/`, `ecu/health_manager/`, `ecu/persistency/` | Logging ring buffer; heartbeat watchdog; JSON KV store |
+| `ecu/udp.py` | UDP send helper with sandbox fallback |
+| `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
+| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 27 tests |
+| `docs/` | Full documentation — start at `docs/README.md` |
+| `.github/workflows/system-tests.yml` | CI: compile check → build image → boot ECU → pytest → artifacts |
+
+## Build, run, test
+
+```bash
+./image/run_ecu.sh                 # Docker ECU at 172.28.0.10
+./image/run_ecu.sh --down          # stop it
+./image/run_ecu.sh --local         # no Docker: python3 -m ecu.main (127.0.0.1)
+pip install -r system_tests/requirements.txt
+cd system_tests && pytest -v                    # vs Docker ECU
+cd system_tests && ECU_HOST=127.0.0.1 pytest -v # vs local ECU
+python3 -m compileall -q ecu system_tests       # CI lint step
+```
+
+There is no build step for the ECU itself. To verify a change:
+compile-check, boot the ECU (local is fine), run the full pytest
+suite against it, and run it twice against the same instance if you
+touched stateful behaviour (tests must be repeatable).
+
+## Key invariants — do not break
+
+1. **Fixed addressing:** ECU `172.28.0.10`, diagnostics TCP `13400`,
+   SOME/IP UDP `30501`, SOME/IP-SD UDP `30490`, VehicleService
+   `0x1234` instance `0x0001`. CI, compose, config defaults, test
+   defaults and docs all assume these. Change them only everywhere,
+   deliberately.
+2. **ECU code is Python 3.11+ standard library only.** No pip
+   dependencies in `ecu/` or `image/Dockerfile`. Tests: pytest only.
+3. **Test clients must not import `ecu/` code.** `system_tests/
+   clients/` re-implements protocols from `docs/protocols.md` so
+   wire-format bugs cannot cancel out. Mirror constants by hand.
+4. **Black-box tests only:** assert on network behaviour (responses,
+   NRCs, return codes, DID JSON), never on ECU internals; use the
+   `diag`/`someip`/`sd` fixtures and env config, no hard-coded
+   sockets in tests.
+5. **Tests are order-independent and repeatable** against one ECU
+   instance: reset shared state you change (cruise target, session).
+6. **Boot order comes from the config dependency graph**, not from
+   code order. New apps go in `ecu_config.json` + `ecu/main.py`
+   wiring (see `docs/extending.md`).
+7. **Honest limitations:** simplifications (ECUReset doesn't reboot,
+   toy seed/key, unicast-first SD, QEMU sketch, restart policies
+   mostly metadata) are documented in
+   `docs/architecture.md#limitations-and-stubs`. Never document a
+   stub as working behaviour; if you implement one, update that list.
+
+## Where things live (quick lookup)
+
+- Boot/shutdown logic → `ecu/main.py`; env overrides → `ecu/config.py`
+- App states/policies → `ecu/execution_manager/`; DID `0xF101`,
+  RoutineControl `0xFF01` in `ecu/diagnostic_manager/`
+- ECU states → `ecu/state_manager/`; DID `0xF100`
+- Methods/events, return codes → `ecu/someip/someip.py`
+- Offer/find/subscribe, TTL → `ecu/someip_sd/someip_sd.py`
+- SIDs, DIDs, NRCs, seed/key → `ecu/diagnostic_manager/diagnostic_manager.py`
+- Log contexts/levels → `ecu/dlt_manager/`; retrieval DID `0xF102`
+- Heartbeats → `ecu/health_manager/`; DID `0xF103`
+- Persisted keys (`cruise_target_kmh`, `odometer_km`) →
+  `ecu/persistency/` + `ecu/someip/someip.py`
+- Test fixtures/env vars → `system_tests/conftest.py`
+
+## Keeping docs in sync (required)
+
+Documentation is part of the product. In the same change:
+
+- Behaviour/protocol change → update `docs/protocols.md` and the
+  affected component/state/flow doc.
+- New/removed test → update the inventory in `docs/testing.md`
+  (and the count "27" wherever it appears: README, docs).
+- New component/app/service/DID → `docs/components.md`,
+  `docs/architecture.md`, `docs/extending.md` as applicable.
+- Addressing/port/config change → `docs/architecture.md`,
+  `docs/getting-started.md`, root `README.md`, compose/Dockerfile.
+- Verify relative Markdown links resolve before finishing.
+
+## Commit and CI notes
+
+- CI (`.github/workflows/system-tests.yml`) runs on push to `main`,
+  PRs, and manual dispatch: compile check, then image build + ECU
+  boot + pytest at `172.28.0.10`, uploading `test-report.xml`,
+  `pytest-output.txt`, `ecu-logs.txt` as the `system-test-results`
+  artifact; teardown always runs. A red CI usually means the ECU
+  didn't boot (check `ecu-logs.txt`) or a wire-format change broke a
+  client — fix the side that's wrong per `docs/protocols.md`, don't
+  weaken tests to pass.
+- Keep commits focused; mention doc updates in the message when
+  behaviour changed.
+- Note for automation: some GitHub Apps cannot create repositories
+  or push `.github/workflows/` files (403). If a workflow change
+  can't be pushed by tooling, hand the exact file content to a human
+  or use the GitHub web editor — don't silently drop it.

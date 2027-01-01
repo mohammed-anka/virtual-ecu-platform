@@ -1,127 +1,267 @@
-# Virtual ECU Architecture
+# Architecture
+
+This document describes how the Virtual ECU is put together: its
+layers, components, boot and shutdown sequences, network addressing,
+the design decisions behind it, and — honestly — its limitations.
+For per-component APIs see [components.md](components.md); for wire
+formats see [protocols.md](protocols.md); for state machines see
+[state-diagrams.md](state-diagrams.md); for interaction sequences see
+[flow-diagrams.md](flow-diagrams.md).
+
+## Purpose and scope
+
+The product is a **virtual ECU**: the platform software of an
+AUTOSAR Adaptive–style ECU, packaged as an executable Linux image,
+plus a black-box pytest framework that tests it over Ethernet/IP.
+The goal is a faithful *shape* of a real system — same component
+names, same protocols on the wire, same tester workflow — at a scale
+one person can read end to end.
+
+Out of scope: full AUTOSAR compliance, real vehicle buses (CAN,
+LIN, FlexRay), functional safety (ASIL), production security,
+hard real-time behaviour, and flashing/bootloader flows.
+
+## Layers
+
+```mermaid
+flowchart TB
+    subgraph Image["Linux virtual image (image/Dockerfile, python:3.12-slim)"]
+        subgraph Apps["Applications"]
+            VS["VehicleService<br/>ecu/someip"]
+        end
+        subgraph Platform["Platform services"]
+            EM["Execution Manager"]
+            SM["State Manager"]
+            SD["SOME/IP-SD"]
+            DM["Diagnostic Manager"]
+            DLT["DLT Manager"]
+            HM["Health Manager"]
+            PE["Persistency"]
+        end
+        subgraph Runtime["Runtime"]
+            MAIN["ecu/main.py<br/>VirtualEcu boot/shutdown"]
+            CFG["ecu/config.py +<br/>ecu_config.json"]
+        end
+        MAIN --> EM
+        EM --> Apps
+        EM --> Platform
+        VS --> SD
+        VS --> PE
+        VS --> HM
+        DM --> SM
+        DM --> EM
+        DM --> DLT
+        DM --> HM
+    end
+    NET["Ethernet: 172.28.0.10<br/>TCP 13400 · UDP 30501 · UDP 30490"]
+    Image --- NET
+```
+
+1. **Runtime** — `ecu/main.py` constructs every component, registers
+   them with the Execution Manager, offers services, and owns signal
+   handling. `ecu/config.py` loads JSON config plus environment
+   overrides.
+2. **Platform services** — the AUTOSAR-flavoured managers. Each is a
+   small package with `start()`/`stop()` and one responsibility.
+3. **Applications** — currently one: VehicleService, a SOME/IP
+   service with a tiny vehicle simulation (speed, cruise target,
+   odometer).
+4. **Image** — the Dockerfile copies `ecu/` onto a minimal Debian +
+   Python base; docker-compose puts the container on a dedicated
+   bridge network with a fixed IP, simulating an ECU on a vehicle
+   Ethernet segment.
+5. **Tester** — `system_tests/` is *not* part of the ECU. Its clients
+   implement the protocols independently and only use the network,
+   exactly like an external diagnostic tester / SOME/IP consumer.
+
+## Components
+
+| Component | Responsibility | Key file |
+| --- | --- | --- |
+| Execution Manager | Register apps with dependencies + restart policy; start in topological order, stop in reverse, restart single apps; track state/restart count/uptime | `ecu/execution_manager/execution_manager.py` |
+| State Manager | Guarded ECU state machine (Off/Startup/Running/Update/Shutdown), transition history, listeners | `ecu/state_manager/state_manager.py` |
+| SOME/IP application | VehicleService `0x1234`: GetSpeed, SetCruiseTarget, GetOdometer, SpeedChanged event; vehicle simulation; subscriber notifications | `ecu/someip/someip.py` |
+| SOME/IP-SD | Offer/Find/SubscribeEventgroup, service registry with TTL expiry and periodic re-offer, endpoint options | `ecu/someip_sd/someip_sd.py` |
+| Diagnostic Manager | UDS over DoIP-framed TCP: sessions, reset, DID reads, SecurityAccess, RoutineControl app restart, TesterPresent; per-connection tester session state | `ecu/diagnostic_manager/diagnostic_manager.py` |
+| DLT Manager | Timestamped log records with context + level, 1000-record ring buffer, console echo, query API | `ecu/dlt_manager/dlt_manager.py` |
+| Health Manager | Heartbeat supervision with deadlines; watchdog thread flags misses to DLT | `ecu/health_manager/health_manager.py` |
+| Persistency | Atomic JSON key-value store surviving restarts (cruise target, odometer) | `ecu/persistency/persistency.py` |
+| UDP helper | `send_datagram` with a connected-socket fallback for sandboxes that block unconnected `sendto` | `ecu/udp.py` |
+
+Deep dives: [components.md](components.md).
+
+## Application dependency graph
+
+Declared in `ecu/config/ecu_config.json` (`applications`), enforced by
+the Execution Manager's topological sort. An arrow `A --> B` means
+"A depends on B" (B starts first, stops last).
+
+```mermaid
+flowchart TD
+    DLT["dlt_manager<br/>restart: always"]
+    PE["persistency<br/>always"] --> DLT
+    SM["state_manager<br/>never"] --> DLT
+    HM["health_manager<br/>always"] --> DLT
+    SD["someip_sd<br/>on_failure"] --> DLT
+    SD --> SM
+    APP["someip_application<br/>on_failure"] --> SD
+    APP --> PE
+    DM["diagnostic_manager<br/>on_failure"] --> SM
+    DM --> DLT
+```
+
+Resulting start order (one valid topological order, and the one the
+code produces): `dlt_manager`, `persistency`, `state_manager`,
+`health_manager`, `someip_sd`, `someip_application`,
+`diagnostic_manager`. Shutdown is the exact reverse. A dependency
+cycle or unknown dependency raises `ValueError` at start time.
+Note the restart policies are declarative metadata today: the
+Execution Manager enforces only `never` (restart requests are
+refused); it does not automatically restart crashed apps — see
+[Limitations](#limitations-and-stubs).
 
 ## Boot sequence
 
-1. `ecu/main.py` loads `ecu/config/ecu_config.json` (env overrides:
-   `ECU_BIND_HOST`, `ECU_ADVERTISED_HOST`, `ECU_DIAG_PORT`,
-   `ECU_SOMEIP_PORT`, `ECU_SD_PORT`, `ECU_PERSISTENCY_PATH`,
-   `ECU_CONFIG`).
-2. Platform components are constructed and registered with the
-   **Execution Manager** using the dependency graph from the config.
-3. `start_all()` starts applications in topological (dependency) order:
-   `dlt_manager → persistency / state_manager / health_manager →
-   someip_sd → someip_application`, `diagnostic_manager` after the
-   state manager. The State Manager moves **Off → Startup** when it
-   starts.
-4. VehicleService is offered through **SOME/IP-SD** and the ECU state
-   moves **Startup → Running**. Testers can now connect.
-5. On SIGTERM/SIGINT the ECU moves **Running → Shutdown**, stops
-   applications in reverse order, and the State Manager ends at **Off**.
+1. `python3 -m ecu.main` → `load_config()` reads
+   `ecu/config/ecu_config.json` (or `$ECU_CONFIG`) and applies
+   environment overrides (`ECU_BIND_HOST`, `ECU_ADVERTISED_HOST`,
+   `ECU_DIAG_PORT`, `ECU_SOMEIP_PORT`, `ECU_SD_PORT`,
+   `ECU_PERSISTENCY_PATH`).
+2. `VirtualEcu.__init__` constructs all components and registers the
+   seven applications with the Execution Manager. The Diagnostic
+   Manager is back-wired to the Execution Manager
+   (`bind_execution_manager`) because the Execution Manager owns it —
+   the reference cannot exist before registration.
+3. `boot()` logs identity (name, SW version) to DLT context `BOOT`,
+   then `execution_manager.start_all()` starts apps in dependency
+   order. Starting `state_manager` moves the ECU **Off → Startup**.
+   Persistency loads its JSON file; VehicleService restores cruise
+   target and odometer from it and registers a 5 s health heartbeat.
+4. Each service in the config `services` list (VehicleService
+   `0x1234`, instance `0x0001`, TTL 10 s) is offered via
+   `someip_sd.offer_service(...)`, advertising endpoint
+   `ECU_ADVERTISED_HOST:30501`.
+5. State moves **Startup → Running**; DLT logs "ECU running, ready
+   for testers". Testers may now connect. The pytest fixture
+   `ecu_ready` waits for exactly this (TesterPresent + DID `0xF100`
+   reporting `Running`).
 
-## State machine
+## Shutdown sequence
 
-```
-Off ──► Startup ──► Running ──► Update ──► Running
-              │          │           │
-              └──────────┴─────┬─────┘
-                               ▼
-                           Shutdown ──► Off
-```
+On SIGTERM/SIGINT (e.g. `docker compose down`, Ctrl-C locally) a
+handler thread runs `VirtualEcu.shutdown()`:
 
-Illegal transitions raise `StateTransitionError`; listeners are
-notified after each successful transition. Current state and history
-are readable over diagnostics (DID `0xF100`).
+1. If Running, state moves **Running → Shutdown**.
+2. `execution_manager.stop_all()` stops apps in reverse dependency
+   order: diagnostics and SOME/IP sockets close, VehicleService
+   persists the odometer, persistency flushes, and stopping
+   `state_manager` performs **Shutdown → Off**.
+3. The main thread's shutdown event is set and the process exits.
 
-## Addressing
+There is no forced-kill escalation: each app's `stop()` joins its
+threads with a 2 s timeout.
 
-| Item | Value |
-| --- | --- |
-| ECU ethernet address | `172.28.0.10` (fixed, docker bridge `172.28.0.0/24`) |
-| Diagnostics | TCP `13400` (DoIP port) |
-| SOME/IP VehicleService | UDP `30501`, service `0x1234`, instance `0x0001` |
-| SOME/IP-SD | UDP `30490`, multicast `224.0.0.1` joined when available; unicast to the ECU address always answered |
+## Network and addressing
 
-The SD offer carries an IPv4 Endpoint option with the advertised host
-(`ECU_ADVERTISED_HOST`, default `172.28.0.10`) and the SOME/IP port, so
-consumers learn where to send method calls — in CI that is the fixed
-container IP; locally it can be `127.0.0.1`.
-
-## Wire formats
-
-### SOME/IP
-
-16-byte header: Service ID, Method/Event ID, Length (bytes after the
-length field), Client ID, Session ID, Protocol Version (`0x01`),
-Interface Version (`0x01`), Message Type (`0x00` request, `0x02`
-notification, `0x80` response, `0x81` error), Return Code
-(`0x00` E_OK, `0x02` E_UNKNOWN_SERVICE, `0x03` E_UNKNOWN_METHOD,
-`0x06` E_WRONG_PROTOCOL_VERSION, …). Payloads are big-endian
-`float32`/`float64` as listed in the README.
-
-### SOME/IP-SD
-
-SOME/IP message with Service ID `0xFFFF`, Method ID `0x8100`. Payload:
-flags, entries array, options array. Entries are 16 bytes (type,
-option indexes/counts, service ID, instance ID, major version, 24-bit
-TTL, minor version / eventgroup). Types: FindService `0x00`,
-OfferService `0x01`, SubscribeEventgroup `0x06`,
-SubscribeEventgroupAck `0x07`. The IPv4 Endpoint option (type `0x04`)
-carries host, protocol (`0x11` UDP) and port. Offers live in a
-registry and expire after their TTL.
-
-### Diagnostics (UDS over DoIP framing)
-
-TCP frames: DoIP header (version `0x02`, inverse `0xFD`, payload type
-`0x8001`, length) + UDS payload.
-
-| SID | Service | Notes |
+| Item | Value | Notes |
 | --- | --- | --- |
-| `0x10` | DiagnosticSessionControl | `0x01` default, `0x02` programming, `0x03` extended; returns P2/P2* |
-| `0x11` | ECUReset | `0x01` hard reset: session/security reset, ECU stays Running |
-| `0x22` | ReadDataByIdentifier | see DID table below |
-| `0x27` | SecurityAccess | `0x01` request seed, `0x02` send key |
-| `0x31` | RoutineControl | routine `0xFF01` restart application (name in payload); extended session + unlock required |
-| `0x3E` | TesterPresent | `0x00`, suppress-positive-response bit honoured |
+| ECU Ethernet address | `172.28.0.10` | Fixed via docker-compose on bridge `172.28.0.0/24`, gateway `172.28.0.1` |
+| Diagnostics | `172.28.0.10:13400/tcp` | UDS payloads in DoIP-style frames (payload type `0x8001`) |
+| SOME/IP VehicleService | `172.28.0.10:30501/udp` | Service `0x1234`, instance `0x0001` |
+| SOME/IP-SD | `172.28.0.10:30490/udp` | Multicast `224.0.0.1` joined/attempted; unicast to the ECU always answered |
+| Advertised endpoint | `ECU_ADVERTISED_HOST` (default `172.28.0.10`) | Put into the SD IPv4 Endpoint option; set to `127.0.0.1` for local runs |
+| Bind address | `0.0.0.0` (`ECU_BIND_HOST`) | All interfaces inside the image |
+| Published host ports | 13400/tcp, 30501/udp, 30490/udp | Compose also publishes them so a workstation can reach the ECU via `127.0.0.1` |
 
-Negative response: `0x7F <SID> <NRC>` — `0x11` serviceNotSupported,
-`0x12` subFunctionNotSupported, `0x22` conditionsNotCorrect, `0x24`
-requestSequenceError, `0x31` requestOutOfRange, `0x33`
-securityAccessDenied, `0x35` invalidKey.
+The important design point: in CI and Docker runs the tester reaches
+the container IP **directly** — tests exercise the real network path,
+not port-forwarding. Published ports are only a local convenience.
 
-**Seed/key algorithm** (deliberately simple and documented for
-testers): `key = rotate_left_32(seed XOR 0xDEADBEEF, 3)`.
+ECU identity (config `ecu`): name `VirtualECU`, VIN
+`WVWZZZ1JZ3W386752`, SW `1.4.0`, HW `HW-A2`, serial
+`VECU-0001-2027`. These surface through diagnostic DIDs — see
+[protocols.md](protocols.md).
 
-| DID | Content |
-| --- | --- |
-| `0xF190` | VIN (17 chars) |
-| `0xF189` / `0xF191` / `0xF18C` | SW version / HW version / serial number |
-| `0xF100` | JSON: ECU state + transition history |
-| `0xF101` | JSON: applications (state, dependencies, restart count, uptime) |
-| `0xF102` | JSON: recent DLT log records |
-| `0xF103` | JSON: health-manager heartbeat status |
+## Threading model
 
-## Platform components
+One process, daemon threads per concern: SOME/IP receive loop,
+vehicle simulation loop (200 ms tick), SD receive loop, SD
+offer-refresh loop (2 s), diagnostic accept loop + one thread per
+tester connection, health watchdog (0.5 s). Shared state is guarded
+by per-component locks. This keeps the code readable; it is not a
+real-time design.
 
-- **Execution Manager** — dependency-ordered start/stop, per-app state
-  (Stopped/Starting/Running/Stopping/Failed), restart policies
-  (`always` / `on_failure` / `never`; `state_manager` is `never`),
-  restart counters and uptime, exposed via DID `0xF101` and
-  RoutineControl `0xFF01`.
-- **State Manager** — guarded function-group state machine (above).
-- **DLT Manager** — contexts (`BOOT`, `EMGR`, `STAT`, `SOME`, `SD`,
-  `DIAG`, `HLTH`, `PERS`), levels FATAL…VERBOSE, 1000-record ring
-  buffer, console echo, query via DID `0xF102`.
-- **Health Manager** — heartbeat deadlines with a watchdog thread;
-  misses are logged to DLT and visible via DID `0xF103`.
-- **Persistency** — atomic JSON key-value store (Docker volume at
-  `/var/lib/virtual-ecu`); cruise target and odometer survive restarts.
+## Design decisions and trade-offs
 
-## CI flow
+- **Python, standard library only.** The ECU image needs no
+  `pip install`, stays tiny, boots in ~1 s, and every line is
+  readable. Trade-off: no hard real-time, and performance is
+  irrelevant at this scale. Python 3.11+ is required (`X | None`
+  annotations); the image uses 3.12.
+- **Container as the "virtual image", not a VM.** A Docker container
+  shares the host kernel, so boot is fast and CI is cheap, while
+  networking (fixed IP, TCP/UDP, bridge) behaves like a bench ECU.
+  Trade-off: no own kernel/init, multicast is best-effort. A QEMU
+  route is sketched in [../image/qemu/README.md](../image/qemu/README.md)
+  but is not supported or tested.
+- **Real wire formats, simplified semantics.** SOME/IP headers, SD
+  entries/options, DoIP framing and UDS services/NRCs follow the
+  real layouts so testers and tools see genuine bytes; behaviours
+  behind them (seed/key, ECUReset, DLT transport) are simplified
+  and documented as such.
+- **Unicast-first service discovery.** Real SD is multicast
+  (`224.0.0.1:30490`). The server joins that group and attempts
+  multicast offers, but the tested, reliable path is unicast
+  FindService to the ECU address — multicast inside Docker/CI is
+  unreliable. The SD flags byte advertises unicast support.
+- **Diagnostics as the observability channel.** Platform state that
+  a tester legitimately needs — ECU state, app list, DLT logs,
+  health — is exposed as JSON DIDs (`0xF100`–`0xF103`) instead of a
+  side-channel API. Tests therefore stay black-box.
+- **Test clients are independent implementations.** `system_tests/
+  clients/` must never import `ecu/` code; they re-implement the
+  protocols from [protocols.md](protocols.md). A shared bug then
+  cannot cancel itself out.
+- **Config-driven app graph.** Dependencies and restart policies
+  live in JSON, mirroring AUTOSAR manifests; code only maps names to
+  component objects. Unknown app names in config are skipped with a
+  DLT warning rather than crashing boot.
 
-GitHub Actions builds `image/Dockerfile`, starts the ECU with
-`image/docker-compose.yml` (fixed IP `172.28.0.10` on the
-`vehicle-ethernet` bridge), waits for TCP 13400, then runs
-`pytest` in `system_tests/` with `ECU_HOST=172.28.0.10`. The runner
-reaches the container IP directly, so tests exercise the real network
-path — no port publishing tricks. Reports and ECU logs are uploaded as
-artifacts; the ECU is always torn down.
+## Limitations and stubs
+
+Honest list — do not document or rely on these as real behaviour:
+
+- **ECUReset (`0x11`) does not reboot** the process or ECU; it resets
+  the tester session and security state and replies `51 01`. The ECU
+  stays `Running`.
+- **Update state has no external trigger.** `Running → Update →
+  Running` is legal in the state machine but nothing (diagnostics,
+  config, signal) requests it today; it exists for future OTA work.
+- **Restart policies are mostly metadata.** Only `never` is enforced
+  (restart refused). `always`/`on_failure` do not trigger automatic
+  restarts; there is no crash supervision of app threads.
+- **Seed/key is a documented toy algorithm**
+  (`rotl32(seed XOR 0xDEADBEEF, 3)`), SecurityAccess is allowed in
+  any session, and there is no attempt counter or delay.
+- **DLT is DLT-style, not the DLT protocol.** No DLT daemon wire
+  format; logs are retrieved as JSON via DID `0xF102` (latest 50)
+  and echoed to the container console.
+- **SOME/IP subset:** UDP only, no TCP, no SOME/IP-TP segmentation,
+  no E2E protection, interface version not checked, one service.
+  `REQUEST_NO_RETURN` is honoured for successful methods; error
+  replies are still sent.
+- **SD subset:** no StopOffer handling, no subscription TTL/refresh
+  management on the server (subscriptions never expire), FindService
+  for an unknown service gets silence (no negative entry), and
+  SubscribeEventgroup is ACKed even for unknown services (only
+  VehicleService subscriptions actually receive events).
+- **Health supervision covers one app** (`someip_application`,
+  5 s deadline). A missed deadline only logs and flips a flag.
+- **Persistency** is a single JSON file; no per-app namespaces,
+  versioning or redundancy.
+- **QEMU image is a sketch** ([../image/qemu/README.md](../image/qemu/README.md)),
+  not built or tested. The Docker image is the executable virtual
+  image.
+- **No security boundary:** anyone who can reach the ports can use
+  diagnostics and, with the documented seed/key, restart apps. Run
+  it only on trusted networks.
