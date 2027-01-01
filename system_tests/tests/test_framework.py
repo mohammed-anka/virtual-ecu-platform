@@ -42,10 +42,14 @@ def test_profiles_offer_expected_capabilities():
         assert "lifecycle" in cfg.capabilities
     local = resolve_target("local", environ={})
     assert local.host == "127.0.0.1"
-    # No profile offers a shell or TLS: black-box, plain DoIP only.
+    # SSH (key-only) + NM on image/bench profiles; local process
+    # has NM but no sshd. No TLS anywhere: plain DoIP only.
     for cfg in PROFILES.values():
-        assert not ({"exec", "ssh", "file_transfer", "tls"}
-                    & set(cfg.capabilities))
+        assert "tls" not in cfg.capabilities
+        assert "nm" in cfg.capabilities
+    assert "ssh" in resolve_target("external", environ={}).capabilities
+    assert "ssh" in resolve_target("docker", environ={}).capabilities
+    assert "ssh" not in local.capabilities
 
 
 @offline
@@ -249,3 +253,42 @@ def test_ci_plan_manual_request_and_draft():
     # Manual request beats draft: tester explicitly asked.
     plan = classify(["ecu/main.py"], manual_suite="all", draft=True)
     assert plan["mode"] == "all"
+
+
+@offline
+def test_ecu_config_defaults_and_env():
+    from framework.config import EcuConfig
+
+    cfg = EcuConfig.from_env(environ={})
+    assert cfg.ssh_user == "root"
+    assert cfg.ssh_key_path.endswith("ecu_debug_ed25519")
+    assert cfg.ecu_ip == "172.28.0.10"
+    assert cfg.diag_ip == cfg.ecu_ip
+    assert cfg.diagnostic_address == 0x0001
+    assert cfg.tester_address == 0x0E80
+    assert cfg.diagnostic_port == 13400
+    assert cfg.nm_port == 30502
+    assert cfg.nm_debounce_s == 2.0
+    assert cfg.nm_bus_sleep_timeout_s == 5.0
+    cfg = EcuConfig.from_env(
+        environ={"ECU_HOST": "10.0.0.5", "ECU_DIAG_ADDRESS": "0x0010"})
+    assert cfg.ecu_ip == "10.0.0.5"
+    assert cfg.diagnostic_address == 0x0010
+
+
+@offline
+def test_diagnostic_response_validation_rules():
+    from framework.diagnostic_manager import DiagnosticResponse
+
+    ok = DiagnosticResponse(bytes([0x11, 0x01]), bytes([0x51, 0x01]))
+    assert ok.as_dict() == {"request": "11 01", "response": "51 01"}
+    assert ok.response_list() == [0x51, 0x01]
+    assert ok.is_positive_response() and ok.validate()
+
+    nrc = DiagnosticResponse(bytes([0x99]), bytes([0x7F, 0x99, 0x11]))
+    assert nrc.is_negative_response and nrc.nrc == 0x11
+    assert nrc.is_valid_response()
+    assert not nrc.is_positive_response()
+
+    bad = DiagnosticResponse(bytes([0x11, 0x01]), bytes([0x50, 0x01]))
+    assert not bad.is_valid_response()

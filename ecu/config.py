@@ -8,7 +8,9 @@ localhost ports during development / CI smoke runs:
     ECU_SOMEIP_PORT, ECU_SD_PORT, ECU_PERSISTENCY_PATH, ECU_CONFIG,
     ECU_LOGICAL_ADDRESS, ECU_EID, ECU_GID,
     ECU_DOIP_ANNOUNCEMENT_TARGET, ECU_DOIP_ANNOUNCEMENT_ENABLED,
-    ECU_NATIVE_APPS_DIR, ECU_PLATFORM_OS, ECU_PLATFORM_ARCH
+    ECU_NATIVE_APPS_DIR, ECU_PLATFORM_OS, ECU_PLATFORM_ARCH,
+    ECU_NM_PORT, ECU_NM_ENABLED, ECU_NM_DEBOUNCE_S,
+    ECU_NM_BUS_SLEEP_TIMEOUT_S, ECU_SSH_PORT
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
         ("ECU_DIAG_PORT", "diagnostic_port"),
         ("ECU_SOMEIP_PORT", "someip_port"),
         ("ECU_SD_PORT", "someip_sd_port"),
+        ("ECU_NM_PORT", "nm_port"),
+        ("ECU_SSH_PORT", "ssh_port"),
     ):
         if os.environ.get(env):
             net[key] = int(os.environ[env])
@@ -61,6 +65,17 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
         native["platform_os"] = os.environ["ECU_PLATFORM_OS"]
     if os.environ.get("ECU_PLATFORM_ARCH"):
         native["platform_arch"] = os.environ["ECU_PLATFORM_ARCH"]
+    nm = config.setdefault("network_management", {})
+    if os.environ.get("ECU_NM_ENABLED"):
+        nm["enabled"] = os.environ["ECU_NM_ENABLED"].lower() not in (
+            "0", "false", "no",
+        )
+    if os.environ.get("ECU_NM_DEBOUNCE_S"):
+        nm["debounce_s"] = float(os.environ["ECU_NM_DEBOUNCE_S"])
+    if os.environ.get("ECU_NM_BUS_SLEEP_TIMEOUT_S"):
+        nm["bus_sleep_timeout_s"] = float(
+            os.environ["ECU_NM_BUS_SLEEP_TIMEOUT_S"]
+        )
     if os.environ.get("ECU_PERSISTENCY_PATH"):
         config.setdefault("persistency", {})["path"] = os.environ[
             "ECU_PERSISTENCY_PATH"

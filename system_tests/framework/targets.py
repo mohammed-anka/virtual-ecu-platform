@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from clients.diagnostic_client import DiagnosticClient
+from framework.config import EcuConfig
 from clients.sd_client import SdClient
 from clients.someip_client import SomeIpClient
 
@@ -53,14 +54,15 @@ SD = "sd"                          # SOME/IP-SD discovery/subscription
 DLT_LOGS = "dlt_logs"              # DLT-style logs via DID 0xF102
 NATIVE_APPS = "native_apps"        # on-target payloads via 0xFF10/0xF104
 LIFECYCLE = "lifecycle"            # framework can start/stop/restart ECU
+SSH = "ssh"                        # key-only root SSH (Paramiko)
+NM = "nm"                          # NM3 keep-alive / sleep / wake
 # Deliberately NOT offered by any profile (documented non-goals):
-#   exec / ssh / file_transfer -- the ECU has no shell; tests are
-#       black-box over Ethernet, like a tester on a vehicle network.
 #   tls -- plain DoIP only, by project decision.
 
 NETWORK_CAPABILITIES = frozenset(
-    {DIAGNOSTICS, SOMEIP, SD, DLT_LOGS, NATIVE_APPS}
+    {DIAGNOSTICS, SOMEIP, SD, DLT_LOGS, NATIVE_APPS, NM}
 )
+ALL_CAPABILITIES = NETWORK_CAPABILITIES | {LIFECYCLE, SSH}
 
 LIFECYCLES = ("external", "docker-compose", "local-process")
 
@@ -111,7 +113,7 @@ class TargetConfig:
             raise TargetConfigError(
                 f"wait_timeout must be positive: {self.wait_timeout}"
             )
-        unknown = set(self.capabilities) - NETWORK_CAPABILITIES - {LIFECYCLE}
+        unknown = set(self.capabilities) - ALL_CAPABILITIES
         if unknown:
             raise TargetConfigError(
                 f"unknown capabilities: {sorted(unknown)}"
@@ -151,6 +153,8 @@ class TargetConfig:
                 "diagnostics_doip_tcp_udp": self.diag_port,
                 "someip_udp": self.someip_port,
                 "someip_sd_udp": self.sd_port,
+                "nm3_udp": 30502,
+                "ssh_tcp": 22,
             },
             "lifecycle": self.lifecycle,
             "capabilities": sorted(self.capabilities),
@@ -166,6 +170,7 @@ PROFILES: dict[str, TargetConfig] = {
         profile="external",
         host="172.28.0.10",
         lifecycle="external",
+        capabilities=NETWORK_CAPABILITIES | {SSH},
         description="ECU already running (CI starts it with docker "
         "compose); framework only probes it. Default profile.",
     ),
@@ -173,7 +178,7 @@ PROFILES: dict[str, TargetConfig] = {
         profile="docker",
         host="172.28.0.10",
         lifecycle="docker-compose",
-        capabilities=NETWORK_CAPABILITIES | {LIFECYCLE},
+        capabilities=NETWORK_CAPABILITIES | {LIFECYCLE, SSH},
         description="Framework brings the Docker ECU up/down itself "
         "via image/docker-compose.yml at the fixed IP.",
     ),
@@ -189,6 +194,7 @@ PROFILES: dict[str, TargetConfig] = {
         profile="remote",
         host="",
         lifecycle="external",
+        capabilities=NETWORK_CAPABILITIES | {SSH},
         description="Bench/lab ECU reached over the network; "
         "ECU_HOST (or --ecu-host) is required, no lifecycle.",
     ),
@@ -261,6 +267,15 @@ class EcuTarget:
     _log_file: object = field(default=None, repr=False)
     _brought_up: bool = field(default=False, repr=False)
 
+    def ecu_config(self) -> EcuConfig:
+        """Manager configuration derived from this target."""
+        return EcuConfig.from_env(
+            ecu_ip=self.config.host,
+            diagnostic_port=self.config.diag_port,
+            someip_port=self.config.someip_port,
+            sd_port=self.config.sd_port,
+        )
+
     # -- roles -----------------------------------------------------
     def diag(self) -> DiagnosticClient:
         return DiagnosticClient(
@@ -272,6 +287,29 @@ class EcuTarget:
 
     def sd(self) -> SdClient:
         return SdClient(self.config.host, self.config.sd_port)
+
+    def diagnostics(self):
+        """DiagnosticManager API (send UDS, validated response)."""
+        from framework.diagnostic_manager import DiagnosticManager
+
+        return DiagnosticManager(self.ecu_config())
+
+    def ssh(self):
+        """SshManager API (Paramiko, key-only root)."""
+        if SSH not in self.config.capabilities:
+            raise CapabilityUnavailable(
+                f"target profile {self.config.profile!r} has no "
+                "'ssh' capability (no sshd on this target)"
+            )
+        from framework.ssh_manager import SshManager
+
+        return SshManager(self.ecu_config())
+
+    def nm(self):
+        """NmManager API (NM3 keep-alive / sleep / wake)."""
+        from framework.nm_manager import NmManager
+
+        return NmManager(self.ecu_config())
 
     def dlt_logs(self) -> list:
         """DLT-style log records via DID 0xF102 (ITF DLT plugin role)."""
@@ -315,6 +353,11 @@ class EcuTarget:
         Observe-before-act (ITF principle): if the ECU already
         answers, an owned lifecycle is not started again.
         """
+        # Wake a sleeping ECU first: valid NM payload.
+        try:
+            self.nm().send_valid()
+        except Exception:  # noqa: BLE001 - probe below decides
+            pass
         if self.config.lifecycle != "external":
             try:
                 self.probe()

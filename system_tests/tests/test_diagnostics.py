@@ -298,3 +298,69 @@ def test_unknown_payload_type_generic_nack(ecu_host, diag_port):
     payload_type, payload = decode_frame(data)
     assert payload_type == 0x0000
     assert payload == bytes([0x01])  # unknown payload type
+
+
+def test_diagnostic_manager_dict_list_and_validation(
+        diagnostic_manager):
+    result = diagnostic_manager.send_uds("3E 00")
+    assert result.as_dict() == {
+        "request": "3E 00", "response": "7E 00",
+    }
+    assert result.response_list() == [0x7E, 0x00]
+    assert result.is_positive_response()
+    assert result.is_valid_response()
+    assert result.validate() is True
+
+    # Unknown service: negative response returned, not raised.
+    result = diagnostic_manager.send_uds([0x99, 0x00])
+    assert result.is_negative_response
+    assert not result.is_positive_response()
+    assert result.is_valid_response()
+    assert result.nrc == 0x11
+    assert result.validate(expect_positive=False) is True
+    with pytest.raises(AssertionError):
+        result.validate()
+
+
+def test_diagnostic_manager_config_and_dids(
+        diagnostic_manager, ecu_config):
+    assert ecu_config.diagnostic_address == 0x0001
+    assert ecu_config.tester_address == 0x0E80
+    assert ecu_config.diag_ip == ecu_config.ecu_ip
+    state = diagnostic_manager.ecu_state()
+    assert state["state"] == "Running"
+    assert state["boot_count"] >= 1
+    nm = diagnostic_manager.network_management_status()
+    assert nm["nm_state"] == "Awake"
+
+
+def test_ecu_reset_1101_performs_restart(diagnostic_manager):
+    """UDS 11 01: positive response, then a real restart."""
+    import time
+
+    before = diagnostic_manager.ecu_state()
+    result = diagnostic_manager.send_uds("11 01")
+    assert result.as_dict() == {
+        "request": "11 01", "response": "51 01",
+    }
+    assert result.is_positive_response()
+    diagnostic_manager.close()
+
+    deadline = time.monotonic() + 15
+    after = None
+    while time.monotonic() < deadline:
+        try:
+            state = diagnostic_manager.ecu_state()
+            if (state.get("state") == "Running"
+                    and state.get("boot_count", 0)
+                    > before.get("boot_count", 0)):
+                after = state
+                break
+        except Exception:  # noqa: BLE001 - ECU restarting
+            diagnostic_manager.close()
+        time.sleep(0.3)
+    assert after is not None, (
+        f"ECU did not restart: before={before}"
+    )
+    # Services are back after restart.
+    assert diagnostic_manager.tester_present().validate()

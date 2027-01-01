@@ -103,6 +103,20 @@ class ExecutionManager:
         for name in reversed(self._start_order()):
             self.stop_app(name)
 
+    def start_apps(self, names) -> None:
+        """Start a subset in dependency order (wake / restart)."""
+        wanted = set(names)
+        for name in self._start_order():
+            if name in wanted:
+                self.start_app(name)
+
+    def stop_apps(self, names) -> None:
+        """Stop a subset in reverse dependency order (sleep)."""
+        wanted = set(names)
+        for name in reversed(self._start_order()):
+            if name in wanted:
+                self.stop_app(name)
+
     def start_app(self, name: str) -> None:
         with self._lock:
             record = self._record(name)

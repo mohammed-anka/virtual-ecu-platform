@@ -19,7 +19,8 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/main.py` | `VirtualEcu`: constructs/wires components, boot/shutdown, signals |
 | `ecu/config.py`, `ecu/config/ecu_config.json` | Config loading, env overrides; identity/network/services/app graph |
 | `ecu/execution_manager/` | Dependency-ordered app lifecycle, restart |
-| `ecu/state_manager/` | ECU state machine Off/Startup/Running/Update/Shutdown |
+| `ecu/state_manager/` | ECU state machine Off/Startup/Running/Update/Shutdown/Sleep |
+| `ecu/network_manager/` | AUTOSAR NM3 adaptive app (UDP 30502): valid payload `4E4D3301` keeps awake, loss/invalid -> Sleep after 2 s debounce (bus-sleep 5 s), valid wakes; DID `0xF105` |
 | `ecu/someip/` | VehicleService `0x1234` (UDP 30501) + vehicle simulation |
 | `ecu/someip_sd/` | Service discovery (UDP 30490), TTL registry |
 | `ecu/diagnostic_manager/` | Plain DoIP entity ISO 13400-2:2019 v0x03 (TCP+UDP 13400, no TLS by design): identification, routing activation, alive check, ACK/NACK, UDS |
@@ -27,8 +28,9 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/native_app_manager/` | Supervises on-target native payloads: manifest/target check, caps, subprocess lifecycle, DID `0xF104` |
 | `native_apps/` | Native (C) test payloads executed ON the ECU (`cpu_burnout`), CMake presets linux-x86_64/linux-arm64/qnx-arm64, manifests |
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
-| `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
-| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 66 tests |
+| `image/` | Dockerfile, docker-compose (fixed IP), entrypoint (key-only SSH debug), run script, QEMU sketch |
+| `system_tests/keys/` | Repository SSH debug keypair (virtual ECU only; production `INCLUDE_SSH_DEBUG=0`) |
+| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 77 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | Change-aware CI: docs-only = no execution, test change = targeted suites, ECU change = everything, manual dispatch = requested suite |
 
@@ -61,12 +63,15 @@ touched stateful behaviour (tests must be repeatable).
 
 1. **Fixed addressing:** ECU `172.28.0.10`, diagnostics TCP+UDP `13400`
    (DoIP logical addresses: ECU `0x0001`, tester default `0x0E80`),
-   SOME/IP UDP `30501`, SOME/IP-SD UDP `30490`, VehicleService
+   SOME/IP UDP `30501`, SOME/IP-SD UDP `30490`, NM3 UDP `30502`
+   (valid payload `4E4D3301`, debounce 2 s, bus-sleep 5 s), SSH
+   TCP `22` key-only root, VehicleService
    `0x1234` instance `0x0001`. CI, compose, config defaults, test
    defaults and docs all assume these. Change them only everywhere,
    deliberately.
 2. **ECU code is Python 3.11+ standard library only.** No pip
-   dependencies in `ecu/` or `image/Dockerfile`. Tests: pytest only.
+   dependencies in `ecu/` (image adds openssh-server only for SSH
+   debugging). Tests: pytest + Paramiko.
 3. **Test clients must not import `ecu/` code.** `system_tests/
    clients/` re-implements protocols from `docs/protocols.md` so
    wire-format bugs cannot cancel out. Mirror constants by hand.
@@ -94,8 +99,8 @@ touched stateful behaviour (tests must be repeatable).
    in the binary AND server-side; start/stop need extended session
    + SecurityAccess. In CI `ECU_REQUIRE_NATIVE_APPS=1` — native
    tests must run there, skipping is only for local no-build runs.
-8. **Honest limitations:** simplifications (ECUReset doesn't reboot,
-   toy seed/key, unicast-first SD, QEMU sketch, restart policies
+8. **Honest limitations:** simplifications (toy seed/key,
+   unicast-first SD, QEMU sketch, restart policies
    mostly metadata) are documented in
    `docs/architecture.md#limitations-and-stubs`. Never document a
    stub as working behaviour; if you implement one, update that list.
@@ -106,6 +111,12 @@ touched stateful behaviour (tests must be repeatable).
    a limitation or next step, unless the project owner reverses
    this decision. Diagnostics stay unencrypted on TCP+UDP `13400`;
    run the ECU only on trusted networks.
+10. **NM keep-alive + SSH debug key.** The framework must always
+    send the valid NM payload or the ECU sleeps (by design); NM
+    tests restore keep-alive. SSH is key-only root with the repo
+    debug key — virtual/trusted-network only, never production
+    (`INCLUDE_SSH_DEBUG=0`, like native test apps). UDS `11 01`
+    really restarts functional apps (boot count DID `0xF100`).
 
 ## Where things live (quick lookup)
 
@@ -123,6 +134,10 @@ touched stateful behaviour (tests must be repeatable).
   RoutineControl `0xFF10`, DID `0xF104`, DLT context `NAPP`
 - Persisted keys (`cruise_target_kmh`, `odometer_km`) →
   `ecu/persistency/` + `ecu/someip/someip.py`
+- NM sleep/wake → `ecu/network_manager/` + `framework/nm_manager.py`
+- SSH execution → `framework/ssh_manager.py` (Paramiko, key-only)
+- UDS send/validate → `framework/diagnostic_manager.py`;
+  manager config → `framework/config.py` (`EcuConfig`)
 - Test fixtures/env vars → `system_tests/conftest.py`
 - Target profiles/capabilities/evidence → `system_tests/framework/`
   (`targets.py`, `logs.py`, `evidence.py`, `cli.py`); ITF mapping
@@ -135,7 +150,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "66" wherever it appears: README, docs).
+  (and the count "77" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,

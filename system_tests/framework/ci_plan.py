@@ -35,6 +35,8 @@ MANUAL_SUITES = {
     "sd": ("targeted", "sd"),
     "native": ("targeted", "native"),
     "framework": ("targeted", "framework"),
+    "ssh": ("targeted", "ssh"),
+    "nm": ("targeted", "nm"),
     "offline": ("offline", "offline"),
     "none": ("none", ""),
 }
@@ -45,6 +47,8 @@ TEST_FILE_MARKERS = {
     "system_tests/tests/test_someip_and_sd.py": {"someip", "sd"},
     "system_tests/tests/test_native_apps.py": {"native"},
     "system_tests/tests/test_framework.py": {"framework"},
+    "system_tests/tests/test_ssh.py": {"ssh"},
+    "system_tests/tests/test_network_management.py": {"nm"},
     "system_tests/clients/diagnostic_client.py": {
         "diagnostics", "platform", "native",
     },

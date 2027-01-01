@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import signal
 import threading
+import time
 
 from ecu.config import load_config
 from ecu.diagnostic_manager import DiagnosticManager
@@ -26,6 +27,7 @@ from ecu.dlt_manager import DltManager
 from ecu.execution_manager import AppSpec, ExecutionManager
 from ecu.health_manager import HealthManager
 from ecu.native_app_manager import NativeAppManager
+from ecu.network_manager import NetworkManager
 from ecu.persistency import Persistency
 from ecu.someip import SomeIpApplication
 from ecu.someip.someip import INSTANCE_ID, SERVICE_ID
@@ -79,12 +81,30 @@ class VirtualEcu:
             health_manager=self.health_manager,
             doip_config=config.get("diagnostics", {}),
         )
+        self.network_manager = NetworkManager(
+            bind_host=net["bind_host"],
+            port=int(net.get("nm_port", 30502)),
+            config=config.get("network_management", {}),
+            dlt=self.dlt,
+            state_manager=self.state_manager,
+        )
+        self.boot_count = 1
+        self._booted_at = time.monotonic()
+        self._lifecycle_lock = threading.RLock()
         self.execution_manager = ExecutionManager(dlt=self.dlt)
         self.diagnostic_manager.bind_execution_manager(
             self.execution_manager
         )
         self.diagnostic_manager.bind_native_app_manager(
             self.native_app_manager
+        )
+        self.diagnostic_manager.bind_network_manager(
+            self.network_manager
+        )
+        self.diagnostic_manager.bind_restart_callback(self.restart)
+        self.diagnostic_manager.bind_ecu_info(self.ecu_info)
+        self.network_manager.bind_lifecycle_callbacks(
+            on_sleep=self.enter_sleep, on_wake=self.wake
         )
         self._register_applications()
         self._shutdown_event = threading.Event()
@@ -94,6 +114,7 @@ class VirtualEcu:
             "dlt_manager": self.dlt,
             "persistency": self.persistency,
             "state_manager": self.state_manager,
+            "network_manager": self.network_manager,
             "health_manager": self.health_manager,
             "native_app_manager": self.native_app_manager,
             "someip_sd": self.someip_sd,
@@ -120,14 +141,25 @@ class VirtualEcu:
         if entry.service_id == SERVICE_ID:
             self.someip_app.add_subscriber(address)
 
-    def boot(self) -> None:
-        identity = self.config.get("ecu", {})
-        self.dlt.info(
-            "BOOT",
-            f"{identity.get('name', 'VirtualECU')} "
-            f"SW {identity.get('software_version', '?')} booting",
-        )
-        self.execution_manager.start_all()
+    # Applications stopped in Sleep / cycled on ECUReset.  DLT,
+    # persistency, state manager and the NM application stay up so
+    # the ECU can be woken by a valid NM payload.
+    FUNCTIONAL_APPS = (
+        "health_manager",
+        "native_app_manager",
+        "someip_sd",
+        "someip_application",
+        "diagnostic_manager",
+    )
+
+    def ecu_info(self) -> dict:
+        return {
+            "boot_count": self.boot_count,
+            "uptime_s": round(time.monotonic() - self._booted_at, 3),
+            "state": self.state_manager.state.value,
+        }
+
+    def _offer_services(self) -> None:
         net = self.config["network"]
         for service in self.config.get("services", []):
             self.someip_sd.offer_service(
@@ -138,15 +170,77 @@ class VirtualEcu:
                 minor_version=int(service.get("minor_version", 0)),
                 ttl=int(service.get("ttl_seconds", 10)),
             )
+
+    def boot(self) -> None:
+        identity = self.config.get("ecu", {})
+        self.dlt.info(
+            "BOOT",
+            f"{identity.get('name', 'VirtualECU')} "
+            f"SW {identity.get('software_version', '?')} booting "
+            f"(boot #{self.boot_count})",
+        )
+        self.execution_manager.start_all()
+        self._offer_services()
         self.state_manager.transition(EcuState.RUNNING)
         self.dlt.info("BOOT", "ECU running, ready for testers")
 
+    def restart(self) -> None:
+        """UDS ECUReset 0x11 0x01: real restart of functional apps."""
+        with self._lifecycle_lock:
+            self.dlt.info("BOOT", "ECU restart requested (UDS 11 01)")
+            if self.state_manager.state in (
+                EcuState.RUNNING, EcuState.UPDATE,
+            ):
+                self.state_manager.transition(EcuState.SHUTDOWN)
+            self.execution_manager.stop_apps(self.FUNCTIONAL_APPS)
+            self.boot_count += 1
+            self._booted_at = time.monotonic()
+            self.state_manager.transition(EcuState.STARTUP)
+            self.execution_manager.start_apps(self.FUNCTIONAL_APPS)
+            self._offer_services()
+            self.state_manager.transition(EcuState.RUNNING)
+            self.dlt.info(
+                "BOOT", f"ECU restarted, boot #{self.boot_count}"
+            )
+
+    def enter_sleep(self) -> None:
+        """NM: valid payload lost past debounce -> shutdown, Sleep."""
+        with self._lifecycle_lock:
+            if self.state_manager.state is EcuState.SLEEP:
+                return
+            self.dlt.info(
+                "BOOT", "NM sleep request: shutting down functional apps"
+            )
+            if self.state_manager.state in (
+                EcuState.RUNNING, EcuState.UPDATE, EcuState.STARTUP,
+            ):
+                self.state_manager.transition(EcuState.SHUTDOWN)
+            self.execution_manager.stop_apps(self.FUNCTIONAL_APPS)
+            self.state_manager.transition(EcuState.SLEEP)
+            self.dlt.info(
+                "BOOT", "ECU asleep; valid NM payload wakes it"
+            )
+
+    def wake(self) -> None:
+        """NM: valid payload while asleep -> Startup -> Running."""
+        with self._lifecycle_lock:
+            if self.state_manager.state is not EcuState.SLEEP:
+                return
+            self.dlt.info("BOOT", "NM wake request")
+            self.state_manager.transition(EcuState.STARTUP)
+            self.execution_manager.start_apps(self.FUNCTIONAL_APPS)
+            self._offer_services()
+            self.state_manager.transition(EcuState.RUNNING)
+            self.dlt.info("BOOT", "ECU awake and running")
+
     def shutdown(self) -> None:
         self.dlt.info("BOOT", "shutdown requested")
-        if self.state_manager.state is EcuState.RUNNING:
+        if self.state_manager.state in (
+            EcuState.RUNNING, EcuState.UPDATE, EcuState.STARTUP,
+        ):
             self.state_manager.transition(EcuState.SHUTDOWN)
         # Stop applications in reverse dependency order. The state
-        # manager app performs Shutdown -> Off itself.
+        # manager app performs Shutdown/Sleep -> Off itself.
         self.execution_manager.stop_all()
         self._shutdown_event.set()
 

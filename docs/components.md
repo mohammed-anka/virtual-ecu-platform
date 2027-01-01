@@ -253,3 +253,12 @@ implements `boot()` / `shutdown()` / `run()` (signal handling).
 `ecu/udp.py:send_datagram` sends UDP normally, falling back to a
 briefly-connected socket in sandboxes that block unconnected
 `sendto`; callers rebind afterwards to keep receiving.
+
+## Network Manager (NM3)
+
+- **Path:** `ecu/network_manager/network_manager.py`
+- AUTOSAR NM3-style adaptive application (UDP 30502) interacting
+  with the State Manager: valid payload `4E4D3301` keeps/wakes the
+  ECU; invalid payload or silence sleeps it after the 2 s debounce
+  (bus-sleep timeout 5 s). Status payload `4E4D3302` answered in
+  any state. DID `0xF105` exposes NM status/config.

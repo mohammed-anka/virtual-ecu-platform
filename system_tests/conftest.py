@@ -148,7 +148,29 @@ def target_config(request):
 
 
 @pytest.fixture(scope="session")
-def target(target_config):
+def ecu_config(target_config):
+    """Manager configuration (SSH/diag/NM) for the current ECU."""
+    return EcuTarget(target_config).ecu_config()
+
+
+@pytest.fixture(scope="session")
+def nm_manager(ecu_config):
+    """NM3 manager; its keep-alive keeps the ECU awake all session.
+
+    The framework must always send the valid NM payload, otherwise
+    the ECU sleeps after the debounce time.  NM tests stop/start
+    this same keep-alive to verify sleep and wake.
+    """
+    from framework.nm_manager import NmManager
+
+    manager = NmManager(ecu_config)
+    manager.start_keepalive()
+    yield manager
+    manager.close()
+
+
+@pytest.fixture(scope="session")
+def target(target_config, nm_manager):
     """The live ECU target: bring-up, probe, teardown (ITF target)."""
     ecu_target = EcuTarget(target_config).bring_up()
     yield ecu_target
@@ -201,6 +223,22 @@ def sd(target):
     client = target.sd()
     yield client
     client.close()
+
+
+@pytest.fixture()
+def diagnostic_manager(target):
+    """DiagnosticManager API: send UDS, validated response."""
+    manager = target.diagnostics()
+    yield manager
+    manager.close()
+
+
+@pytest.fixture()
+def ssh_manager(target):
+    """SshManager API (Paramiko, key-only root)."""
+    manager = target.ssh()
+    yield manager
+    manager.close()
 
 
 @pytest.fixture()
