@@ -148,8 +148,9 @@ folder is uploaded as the **system-test-results** artifact
 (30-day retention) for analysis, and the end of the execution
 page shows a job summary with total / passed / failed / error /
 skipped counts (from `junit.xml`, via
-`python -m framework.summary`), including failed/error test
-names.
+`python -m framework.summary`), followed by a table of every
+test case name with its result (✅ passed / ❌ failed /
+⚠️ error / ⏭️ skipped) and duration.
 
 Client highlights: `DiagnosticClient.request()` raises
 `NegativeResponse(sid, nrc)` on `0x7F` replies and offers

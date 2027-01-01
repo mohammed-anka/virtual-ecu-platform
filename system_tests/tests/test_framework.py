@@ -405,4 +405,11 @@ class TestFramework(BaseTestCase):
         markdown = render_markdown(summary)
         assert "| 5 | 2 | 1 | 1 | 1 |" in markdown
         assert "system-test-results" in markdown
+        assert [x["result"] for x in summary["tests"]] == [
+            "passed", "passed", "failed", "error", "skipped",
+        ]
+        assert "| 1 | `T::ok` | ✅ passed |" in markdown
+        assert "| 3 | `T::bad` | ❌ failed |" in markdown
+        assert "| 4 | `T::err` | ⚠️ error |" in markdown
+        assert "| 5 | `T::skip` | ⏭️ skipped |" in markdown
 
