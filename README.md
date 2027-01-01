@@ -1,0 +1,139 @@
+# Virtual ECU Platform
+
+An AUTOSAR Adaptive–flavoured **virtual ECU** that runs as a Linux
+(Docker) image, plus a **pytest system-test framework** that tests it
+over ethernet/IP — the same way a tester talks to a real ECU on a
+vehicle network. Push to GitHub and the Actions workflow builds the ECU
+image, boots it on a fixed IP, and runs the full system-test suite
+against it.
+
+```
+                 vehicle ethernet (docker bridge 172.28.0.0/24)
+   ┌──────────────────────┐                    ┌────────────────────────────┐
+   │  pytest system tests │   UDS/DoIP  tcp    │  Virtual ECU 172.28.0.10   │
+   │  (tester)            │ ─────────────────► │                            │
+   │                      │   SOME/IP   udp    │  Execution Manager         │
+   │  clients/            │ ─────────────────► │  State Manager             │
+   │   diagnostic_client  │   SOME/IP-SD udp   │  SOME/IP app (VehicleSvc)  │
+   │   someip_client      │ ─────────────────► │  SOME/IP-SD                │
+   │   sd_client          │                    │  Diagnostic Manager (UDS)  │
+   └──────────────────────┘                    │  DLT Manager               │
+                                               │  Health Manager            │
+                                               │  Persistency               │
+                                               └────────────────────────────┘
+```
+
+## Repository layout
+
+| Path | What |
+| --- | --- |
+| `ecu/` | ECU software, one package per platform component |
+| `ecu/execution_manager/` | Starts/stops/restarts apps in dependency order, restart policies |
+| `ecu/state_manager/` | ECU state machine: Off → Startup → Running → Update/Shutdown |
+| `ecu/someip/` | SOME/IP application (VehicleService) with real binary header |
+| `ecu/someip_sd/` | SOME/IP-SD Offer/Find/Subscribe, service registry with TTL |
+| `ecu/diagnostic_manager/` | UDS diagnostics over DoIP-style TCP framing |
+| `ecu/dlt_manager/` | DLT-style logging: contexts, levels, ring buffer |
+| `ecu/health_manager/` | Heartbeat watchdog supervision |
+| `ecu/persistency/` | Key-value storage surviving restarts |
+| `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
+| `ecu/main.py` | Boot: state → execution manager → offer services → Running |
+| `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
+| `system_tests/` | pytest framework + independent protocol clients |
+| `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
+| `docs/architecture.md` | Boot sequence, state machine, protocols, addressing |
+
+ECU code is **Python 3.11+ standard library only**, so the image stays
+tiny and boots instantly.
+
+## Network / port map
+
+The ECU sits at the fixed ethernet address **`172.28.0.10`** on a
+dedicated docker bridge network (`172.28.0.0/24`).
+
+| Interface | Address | Purpose |
+| --- | --- | --- |
+| UDS diagnostics | `172.28.0.10:13400/tcp` | DoIP-framed UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E) |
+| SOME/IP | `172.28.0.10:30501/udp` | VehicleService `0x1234` method calls + events |
+| SOME/IP-SD | `172.28.0.10:30490/udp` | OfferService / FindService / SubscribeEventgroup |
+
+## Quickstart
+
+### 1. Boot the ECU image
+
+```bash
+./image/run_ecu.sh            # docker compose up --build -d
+docker compose -f image/docker-compose.yml logs -f ecu
+./image/run_ecu.sh --down     # stop it
+```
+
+No Docker? Run the ECU software directly:
+
+```bash
+./image/run_ecu.sh --local    # python3 -m ecu.main
+```
+
+### 2. Run the system tests
+
+```bash
+pip install -r system_tests/requirements.txt
+cd system_tests
+pytest -v                     # against 172.28.0.10 (Docker ECU)
+ECU_HOST=127.0.0.1 pytest -v  # against a local ECU process
+```
+
+The fixtures wait until the ECU reports state `Running`, then exercise
+service discovery, SOME/IP method calls and events, UDS sessions /
+security access / negative responses, DLT log retrieval, and
+execution-manager restart behaviour. See `system_tests/README.md`.
+
+### 3. CI (GitHub Actions)
+
+Every push / PR (or manual *Run workflow*) executes
+`.github/workflows/system-tests.yml`:
+
+1. Compile-check all Python sources.
+2. Build the ECU Docker image.
+3. Start it with docker compose at `172.28.0.10`, wait for the
+   diagnostics port.
+4. Run `pytest` from `system_tests/` against the ECU IP.
+5. Upload the JUnit report, pytest output and ECU logs as artifacts.
+6. Always tear the ECU down.
+
+## VehicleService (SOME/IP `0x1234`, instance `0x0001`)
+
+| ID | Name | Payload |
+| --- | --- | --- |
+| `0x0001` | GetSpeed | → `float32` km/h |
+| `0x0002` | SetCruiseTarget | `float32` km/h → accepted target |
+| `0x0003` | GetOdometer | → `float64` km |
+| `0x8001` | SpeedChanged (event) | notification `float32` km/h |
+
+A small simulation moves the speed toward the cruise target and
+notifies eventgroup-1 subscribers.
+
+## Diagnostics highlights
+
+Sessions (default/extended/programming), ECUReset, ReadDataByIdentifier
+(VIN `0xF190`, SW version `0xF189`, ECU state `0xF100`, application
+list `0xF101`, DLT logs `0xF102`, health `0xF103`), SecurityAccess
+seed/key, TesterPresent, and RoutineControl `0xFF01` to restart an
+application by name (extended session + security unlock). Negative
+responses carry standard NRCs.
+
+## Extending
+
+- **New application:** add a package under `ecu/` with `start()`/`stop()`,
+  register it in `ecu/main.py`, and add it (with dependencies) to
+  `ecu/config/ecu_config.json`.
+- **New SOME/IP service/method:** extend `ecu/someip/someip.py`, offer it
+  in `ecu/main.py`, add it to the `services` list in the config.
+- **New system test:** drop a `test_*.py` in `system_tests/tests/` and
+  use the `diag` / `someip` / `sd` fixtures.
+
+See [docs/architecture.md](docs/architecture.md) for the boot sequence,
+state machine, wire formats and addressing details.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

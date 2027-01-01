@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+test-report.xml
+pytest-output.txt
+ecu-logs.txt
+persistency.json
+.DS_Store

@@ -1,0 +1,39 @@
+# Virtual ECU on a dedicated "vehicle ethernet" bridge network.
+#
+# The ECU gets the fixed address 172.28.0.10 — this is the address the
+# pytest system tests connect to (ECU_HOST). Ports are also published to
+# the host so you can poke the ECU from your workstation.
+#
+#   docker compose -f image/docker-compose.yml up --build
+name: virtual-ecu
+
+services:
+  ecu:
+    build:
+      context: ..
+      dockerfile: image/Dockerfile
+    image: virtual-ecu:latest
+    container_name: virtual-ecu
+    environment:
+      ECU_ADVERTISED_HOST: "172.28.0.10"
+    networks:
+      vehicle-ethernet:
+        ipv4_address: 172.28.0.10
+    ports:
+      - "13400:13400/tcp"   # UDS diagnostics (DoIP)
+      - "30501:30501/udp"   # SOME/IP VehicleService
+      - "30490:30490/udp"   # SOME/IP-SD
+    volumes:
+      - ecu-persistency:/var/lib/virtual-ecu
+    restart: "no"
+
+networks:
+  vehicle-ethernet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  ecu-persistency:
