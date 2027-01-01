@@ -41,14 +41,18 @@ MANUAL_SUITES = {
     "none": ("none", ""),
 }
 
+# Each test case is its own file + class under a suite folder:
+# system_tests/tests/<suite>/test_<case>.py
+TEST_DIR_MARKERS = {
+    "system_tests/tests/diagnostics/": {"diagnostics"},
+    "system_tests/tests/platform/": {"platform"},
+    "system_tests/tests/someip_and_sd/": {"someip", "sd"},
+    "system_tests/tests/native_apps/": {"native"},
+    "system_tests/tests/framework_tests/": {"framework"},
+    "system_tests/tests/ssh/": {"ssh"},
+    "system_tests/tests/network_management/": {"nm"},
+}
 TEST_FILE_MARKERS = {
-    "system_tests/tests/test_diagnostics.py": {"diagnostics"},
-    "system_tests/tests/test_platform.py": {"platform"},
-    "system_tests/tests/test_someip_and_sd.py": {"someip", "sd"},
-    "system_tests/tests/test_native_apps.py": {"native"},
-    "system_tests/tests/test_framework.py": {"framework"},
-    "system_tests/tests/test_ssh.py": {"ssh"},
-    "system_tests/tests/test_network_management.py": {"nm"},
     "system_tests/clients/diagnostic_client.py": {
         "diagnostics", "platform", "native",
     },
@@ -124,6 +128,12 @@ def classify(
                 markers.add("native")
             elif path in TEST_FILE_MARKERS:
                 markers |= TEST_FILE_MARKERS[path]
+            elif any(
+                path.startswith(prefix) for prefix in TEST_DIR_MARKERS
+            ):
+                for prefix, dir_markers in TEST_DIR_MARKERS.items():
+                    if path.startswith(prefix):
+                        markers |= dir_markers
             else:
                 unknown.append(path)
         if unknown:

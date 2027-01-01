@@ -28,7 +28,7 @@ cd system_tests
 ECU_HOST=127.0.0.1 pytest -v       # terminal 2
 ```
 
-Native-app tests (`test_native_apps.py`) need the payload built and
+Native-app tests (`tests/native_apps/`) need the payload built and
 installed for the local ECU, otherwise they skip with instructions:
 
 ```bash
@@ -79,13 +79,13 @@ Evidence lands in `itf-run/evidence.json` + `evidence.html`
 - `conftest.py` — pytest adapter: options, capability gating, fixtures, evidence
 - `framework/` — ITF-style core: target profiles/lifecycle, DLT capture, evidence, CLI, plus `EcuConfig`, Paramiko `SshManager`, `DiagnosticManager`, NM3 `NmManager` (session keep-alive keeps ECU awake)
 - `clients/` — diagnostic / SOME/IP / SD test clients
-- `tests/test_platform.py` — boot state, execution manager, DLT, health
-- `tests/test_diagnostics.py` — DoIP identification/routing/alive check/ACK-NACK, UDS services, security access, NRCs
-- `tests/test_someip_and_sd.py` — discovery, method calls, events
-- `tests/test_native_apps.py` — on-target `cpu_burnout` via RoutineControl `0xFF10` / DID `0xF104`
-- `tests/test_ssh.py` — key-only root SSH via Paramiko
-- `tests/test_network_management.py` — NM3 sleep/wake (invalid/stopped keep-alive)
-- `tests/test_framework.py` — framework profiles/gating/evidence (mostly offline)
+- `tests/platform/` — boot state, execution manager, DLT, health
+- `tests/diagnostics/` — DoIP identification/routing/alive check/ACK-NACK, UDS services, security access, NRCs
+- `tests/someip_and_sd/` — discovery, method calls, events
+- `tests/native_apps/` — on-target `cpu_burnout` via RoutineControl `0xFF10` / DID `0xF104`
+- `tests/ssh/` — key-only root SSH via Paramiko
+- `tests/network_management/` — NM3 sleep/wake (invalid/stopped keep-alive)
+- `tests/framework_tests/` — framework profiles/gating/evidence (mostly offline)
 - `keys/ecu_debug_ed25519` — SSH debug private key (virtual ECU only)
 
 Select subsets with markers, e.g. `pytest -m diagnostics`.

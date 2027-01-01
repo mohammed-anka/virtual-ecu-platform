@@ -31,14 +31,14 @@ system_tests/
 │   ├── diagnostic_client.py   UDS/DoIP client + NegativeResponse
 │   ├── someip_client.py       SOME/IP client (retrying UDP calls)
 │   └── sd_client.py           SD client; also receives notifications
-├── tests/
-│   ├── test_platform.py       7 tests, marker: platform
-│   ├── test_diagnostics.py    29 tests, marker: diagnostics
-│   ├── test_someip_and_sd.py  9 tests, markers: someip + sd
-│   ├── test_native_apps.py    9 tests, marker: native
-│   ├── test_ssh.py            3 tests, marker: ssh
-│   ├── test_network_management.py 3 tests, marker: nm
-│   └── test_framework.py      21 tests, marker: framework (19 offline)
+├── tests/                 one file + one class per test case
+│   ├── platform/          7 test cases, marker: platform
+│   ├── diagnostics/       29 test cases, marker: diagnostics
+│   ├── someip_and_sd/     9 test cases, markers: someip + sd
+│   ├── native_apps/       9 test cases, marker: native
+│   ├── ssh/               3 test cases, marker: ssh
+│   ├── network_management/ 3 test cases, marker: nm
+│   └── framework_tests/   21 test cases, marker: framework (19 offline)
 └── README.md              short run reference
 ```
 
@@ -137,7 +137,7 @@ output/
                     statements, per-phase results, tracebacks
   junit.xml         JUnit XML results
   test_cases_data/  one folder tree per pytest node id, e.g.
-    tests/test_platform.py/TestPlatform/test_ecu_booted_to_running/
+    tests/platform//TestPlatform/test_ecu_booted_to_running/
       execution.log   split log for this test case only
       result.json     outcome + duration
 ```
@@ -148,8 +148,9 @@ folder is uploaded as the **system-test-results** artifact
 (30-day retention) for analysis, and the end of the execution
 page shows a job summary with total / passed / failed / error /
 skipped counts (from `junit.xml`, via
-`python -m framework.summary`), including failed/error test
-names.
+`python -m framework.summary`), followed by a table of every
+test case name with its result (✅ passed / ❌ failed /
+⚠️ error / ⏭️ skipped) and duration.
 
 Client highlights: `DiagnosticClient.request()` raises
 `NegativeResponse(sid, nrc)` on `0x7F` replies and offers
@@ -164,7 +165,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 
 ## Test inventory (81 tests)
 
-### `tests/test_platform.py` — marker `platform` (7)
+### `tests/platform/` — marker `platform` (7)
 
 | Test | Verifies |
 | --- | --- |
@@ -176,7 +177,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_restart_application_via_routine_control` | Extended + unlock → restart `someip_application`; count ≥ 1; SOME/IP answers again |
 | `test_restart_requires_security_unlock` | Restart while locked → NRC `0x33` |
 
-### `tests/test_diagnostics.py` — marker `diagnostics` (29)
+### `tests/diagnostics/` — marker `diagnostics` (29)
 
 | Test | Verifies |
 | --- | --- |
@@ -210,7 +211,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_entity_status_and_power_mode` | `0x4001`/`0x4003` over TCP and UDP: node type, sockets, max data, ready |
 | `test_unknown_payload_type_generic_nack` | Unknown type → generic NACK `0x0000`/`0x01` |
 
-### `tests/test_someip_and_sd.py` — markers `someip`, `sd` (9)
+### `tests/someip_and_sd/` — markers `someip`, `sd` (9)
 
 | Test | Verifies |
 | --- | --- |
@@ -224,7 +225,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_someip_invalid_cruise_target_rejected` | Target 999 km/h → ERROR `0x01` |
 | `test_sd_subscribe_and_speed_event_notification` | Subscribe → Ack; SpeedChanged notification received with plausible speed |
 
-### `tests/test_native_apps.py` — marker `native` (9)
+### `tests/native_apps/` — marker `native` (9)
 
 | Test | Verifies |
 | --- | --- |
@@ -242,7 +243,7 @@ Native tests skip locally when the payload is not installed (see
 `native_cpu_burnout` fixture); in CI `ECU_REQUIRE_NATIVE_APPS=1`
 makes absence a failure.
 
-### `tests/test_ssh.py` — marker `ssh` (3)
+### `tests/ssh/` — marker `ssh` (3)
 
 | Test | Verifies |
 | --- | --- |
@@ -250,7 +251,7 @@ makes absence a failure.
 | `test_ssh_execute_reports_exit_status` | Exit status/stdout captured |
 | `test_ssh_password_authentication_is_rejected` | Password auth disabled; key-only |
 
-### `tests/test_network_management.py` — marker `nm` (3)
+### `tests/network_management/` — marker `nm` (3)
 
 | Test | Verifies |
 | --- | --- |
@@ -258,7 +259,7 @@ makes absence a failure.
 | `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
 | `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
 
-### `tests/test_framework.py` — marker `framework` (21, 19 offline)
+### `tests/framework_tests/` — marker `framework` (21, 19 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -330,15 +331,18 @@ Every run writes evidence (`itf-run/evidence.json` +
 
 Subsets: `pytest -m diagnostics`, `pytest -m platform`, `pytest -m native`,
 `pytest -m someip`, or a single test
-`pytest tests/test_platform.py::test_ecu_booted_to_running -v`.
+`pytest tests/platform/test_ecu_booted_to_running.py -v`.
 Markers are declared in `pytest.ini` and enforced with
 `--strict-markers`.
 
 ## Adding a test
 
-1. Pick the file matching the area (or create `tests/test_<area>.py`
-   and register a marker in `pytest.ini` if you add one).
-2. Extend `BaseTestCase` and use `self.diag` / `self.someip` / `self.sd` — never open raw
+1. Create a new file for the test case in the suite folder
+   matching the area: `tests/<suite>/test_<case>.py` (each test
+   case has its own file and its own class; collection enforces
+   one test case per file). Register a marker in `pytest.ini`
+   if you add a new suite.
+2. Extend `BaseTestCase` in a class named after the case and use `self.diag` / `self.someip` / `self.sd` — never open raw
    sockets to hard-coded addresses, and never import from `ecu/`.
 3. Assert on wire behaviour (responses, NRCs, return codes, DID
    JSON), not on ECU internals.
@@ -402,7 +406,7 @@ the rest of the pipeline follows the plan:
 | Change | Execution |
 | --- | --- |
 | Docs, agent docs (`AGENTS.md`), other non-target files only | **None.** Required checks report as a no-op so branch protection stays satisfiable; nothing is built or tested |
-| Test files / test clients | **Targeted suites** for what changed (e.g. `test_diagnostics.py` → `-m diagnostics`; diagnostic client → diagnostics + platform + native) |
+| Test files / test clients | **Targeted suites** for what changed (e.g. `tests/diagnostics/` → `-m diagnostics`; diagnostic client → diagnostics + platform + native) |
 | Native payload code (`native_apps/`) | Native build matrix + native suite |
 | ECU code (`ecu/`), image, workflow, test-framework core | **Everything** — ECU changes are major: lint, native matrix, full 66-test suite |
 | Unknown paths / no file list | Everything (fail safe) |

@@ -28,6 +28,7 @@ def summarize(junit_path: str | Path) -> dict:
     duration = 0.0
     failed_tests: list[str] = []
     error_tests: list[str] = []
+    tests: list[dict] = []
     for suite in suites:
         total += int(suite.get("tests", 0))
         failures += int(suite.get("failures", 0))
@@ -37,9 +38,20 @@ def summarize(junit_path: str | Path) -> dict:
     for case in root.iter("testcase"):
         name = f"{case.get('classname', '')}::{case.get('name', '')}"
         if case.find("failure") is not None:
+            result = "failed"
             failed_tests.append(name)
-        if case.find("error") is not None:
+        elif case.find("error") is not None:
+            result = "error"
             error_tests.append(name)
+        elif case.find("skipped") is not None:
+            result = "skipped"
+        else:
+            result = "passed"
+        tests.append({
+            "name": name,
+            "result": result,
+            "duration_s": round(float(case.get("time", 0.0)), 3),
+        })
     return {
         "total": total,
         "passed": total - failures - errors - skipped,
@@ -49,6 +61,7 @@ def summarize(junit_path: str | Path) -> dict:
         "duration_s": round(duration, 2),
         "failed_tests": failed_tests,
         "error_tests": error_tests,
+        "tests": tests,
     }
 
 
@@ -62,17 +75,30 @@ def render_markdown(summary: dict) -> str:
         f"{summary['failed']} | {summary['errors']} | "
         f"{summary['skipped']} | {summary['duration_s']}s |",
         "",
+        "### Test cases",
+        "",
+        "| # | Test | Result | Duration |",
+        "| ---: | --- | --- | ---: |",
+    ]
+    icons = {
+        "passed": "✅ passed",
+        "failed": "❌ failed",
+        "error": "⚠️ error",
+        "skipped": "⏭️ skipped",
+    }
+    for index, test in enumerate(summary.get("tests", []), 1):
+        name = test["name"].replace("|", "\\|")
+        lines.append(
+            f"| {index} | `{name}` | "
+            f"{icons.get(test['result'], test['result'])} | "
+            f"{test['duration_s']}s |"
+        )
+    lines += [
+        "",
         "Output folder (`execution.log`, `junit.xml`, "
         "`test_cases_data/` per-test logs) is in the "
         "**system-test-results** artifact of this run.",
     ]
-    for title, names in (
-        ("Failed tests", summary["failed_tests"]),
-        ("Error tests", summary["error_tests"]),
-    ):
-        if names:
-            lines += ["", f"### {title}", ""]
-            lines += [f"- `{name}`" for name in names]
     return "\n".join(lines) + "\n"
 
 
