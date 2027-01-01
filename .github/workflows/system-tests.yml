@@ -30,6 +30,8 @@ on:
           - sd
           - native
           - framework
+          - ssh
+          - nm
           - offline
           - none
 
@@ -201,6 +203,18 @@ jobs:
       - name: Start virtual ECU (fixed IP 172.28.0.10)
         if: needs.changes.outputs.need_ecu == 'true'
         run: docker compose -f image/docker-compose.yml up -d
+
+      - name: NM3 keep-alive (valid payload keeps ECU awake)
+        if: needs.changes.outputs.need_ecu == 'true'
+        run: |
+          nohup python3 -c "
+          import socket, time
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          while True:
+              s.sendto(bytes.fromhex('4E4D3301'), ('172.28.0.10', 30502))
+              time.sleep(0.5)
+          " > nm-keepalive.log 2>&1 &
+          echo $! > nm-keepalive.pid
 
       - name: Wait for ECU diagnostics port
         if: needs.changes.outputs.need_ecu == 'true'
