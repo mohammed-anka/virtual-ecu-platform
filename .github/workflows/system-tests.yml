@@ -258,13 +258,18 @@ jobs:
               2>&1 | tee pytest-output.txt
           fi
 
+      - name: Test results summary
+        if: always() && needs.changes.outputs.mode != 'none'
+        working-directory: system_tests
+        run: python -m framework.summary output/junit.xml
+
       - name: Collect ECU logs
         if: always() && needs.changes.outputs.need_ecu == 'true'
         run: |
           docker compose -f image/docker-compose.yml logs ecu \
             > ecu-logs.txt 2>&1 || true
 
-      - name: Upload test report, evidence and ECU logs
+      - name: Upload output folder, evidence and ECU logs
         if: always() && needs.changes.outputs.mode != 'none'
         uses: actions/upload-artifact@v4
         with:
@@ -275,6 +280,7 @@ jobs:
             system_tests/itf-run/
             ecu-logs.txt
           if-no-files-found: ignore
+          retention-days: 30
 
       - name: Tear down ECU
         if: always() && needs.changes.outputs.need_ecu == 'true'

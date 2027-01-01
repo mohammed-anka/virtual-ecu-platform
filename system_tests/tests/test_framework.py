@@ -377,3 +377,32 @@ class TestFramework(BaseTestCase):
         assert "hello print" in (folder / "execution.log").read_text()
         assert '"outcome": "passed"' in (folder / "result.json").read_text()
         assert "hello print" in recorder.execution_log.read_text()
+
+    @offline
+    def test_junit_summary_counts(self, tmp_path):
+        """Actions summary counts from junit.xml."""
+        from framework.summary import render_markdown, summarize
+
+        junit = tmp_path / "junit.xml"
+        junit.write_text(
+            '<testsuites><testsuite tests="5" failures="1" '
+            'errors="1" skipped="1" time="2.5">'
+            '<testcase classname="T" name="ok"/>'
+            '<testcase classname="T" name="ok2"/>'
+            '<testcase classname="T" name="bad"><failure/></testcase>'
+            '<testcase classname="T" name="err"><error/></testcase>'
+            '<testcase classname="T" name="skip"><skipped/></testcase>'
+            "</testsuite></testsuites>"
+        )
+        summary = summarize(junit)
+        assert summary["total"] == 5
+        assert summary["passed"] == 2
+        assert summary["failed"] == 1
+        assert summary["errors"] == 1
+        assert summary["skipped"] == 1
+        assert summary["failed_tests"] == ["T::bad"]
+        assert summary["error_tests"] == ["T::err"]
+        markdown = render_markdown(summary)
+        assert "| 5 | 2 | 1 | 1 | 1 |" in markdown
+        assert "system-test-results" in markdown
+
