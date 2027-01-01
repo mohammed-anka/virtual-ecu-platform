@@ -112,7 +112,10 @@ answers always use `0x03`. Logical addresses: **ECU `0x0001`**,
 default tester `0x0E80` (config `diagnostics.logical_address` /
 `default_tester_logical_address`, env `ECU_LOGICAL_ADDRESS`).
 EID/GID default `02:00:00:00:00:01` (config `diagnostics.eid`/`gid`,
-env `ECU_EID`/`ECU_GID`).
+env `ECU_EID`/`ECU_GID`). This is plain DoIP only: TLS (including
+TLS DoIP on port `3496`) is intentionally out of scope for this ECU
+by design — not a missing feature or roadmap item — so there is no
+TLS listener, certificate, or encrypted diagnostic channel.
 
 DoIP header (8 bytes):
 

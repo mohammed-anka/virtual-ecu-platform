@@ -55,7 +55,7 @@ dedicated docker bridge network (`172.28.0.0/24`).
 
 | Interface | Address | Purpose |
 | --- | --- | --- |
-| DoIP diagnostics | `172.28.0.10:13400/tcp+udp` | ISO 13400-2:2019: UDP identification, TCP routing activation, UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E), ECU addr `0x0001` |
+| DoIP diagnostics | `172.28.0.10:13400/tcp+udp` | Plain ISO 13400-2:2019 DoIP (no TLS, by design): UDP identification, TCP routing activation, UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E), ECU addr `0x0001` |
 | SOME/IP | `172.28.0.10:30501/udp` | VehicleService `0x1234` method calls + events |
 | SOME/IP-SD | `172.28.0.10:30490/udp` | OfferService / FindService / SubscribeEventgroup |
 
@@ -128,7 +128,9 @@ list `0xF101`, DLT logs `0xF102`, health `0xF103`, native apps
 `0xFF01` to restart an application by name and `0xFF10` to
 start/stop on-target native test apps (both extended session +
 security unlock, parameter caps enforced server-side). Negative
-responses carry standard NRCs.
+responses carry standard NRCs. Diagnostics are plain DoIP only:
+TLS is intentionally out of scope for this ECU (a design decision,
+not a missing feature), so run it only on trusted networks.
 
 ## Extending
 

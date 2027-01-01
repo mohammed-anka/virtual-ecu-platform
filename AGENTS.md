@@ -22,7 +22,7 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/state_manager/` | ECU state machine Off/Startup/Running/Update/Shutdown |
 | `ecu/someip/` | VehicleService `0x1234` (UDP 30501) + vehicle simulation |
 | `ecu/someip_sd/` | Service discovery (UDP 30490), TTL registry |
-| `ecu/diagnostic_manager/` | DoIP entity ISO 13400-2:2019 v0x03 (TCP+UDP 13400): identification, routing activation, alive check, ACK/NACK, UDS |
+| `ecu/diagnostic_manager/` | Plain DoIP entity ISO 13400-2:2019 v0x03 (TCP+UDP 13400, no TLS by design): identification, routing activation, alive check, ACK/NACK, UDS |
 | `ecu/dlt_manager/`, `ecu/health_manager/`, `ecu/persistency/` | Logging ring buffer; heartbeat watchdog; JSON KV store |
 | `ecu/native_app_manager/` | Supervises on-target native payloads: manifest/target check, caps, subprocess lifecycle, DID `0xF104` |
 | `native_apps/` | Native (C) test payloads executed ON the ECU (`cpu_burnout`), CMake presets linux-x86_64/linux-arm64/qnx-arm64, manifests |
@@ -88,6 +88,13 @@ touched stateful behaviour (tests must be repeatable).
    mostly metadata) are documented in
    `docs/architecture.md#limitations-and-stubs`. Never document a
    stub as working behaviour; if you implement one, update that list.
+9. **Plain DoIP only — no TLS.** TLS (including TLS DoIP on port
+   `3496`) is intentionally out of scope for this ECU by project
+   decision: not a missing feature, not a roadmap item. Do not add
+   TLS, certificates, or a `3496` listener, and do not list TLS as
+   a limitation or next step, unless the project owner reverses
+   this decision. Diagnostics stay unencrypted on TCP+UDP `13400`;
+   run the ECU only on trusted networks.
 
 ## Where things live (quick lookup)
 
