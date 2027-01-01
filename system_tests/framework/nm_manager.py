@@ -39,9 +39,16 @@ class NmManager:
     def _address(self):
         return (self.config.ecu_ip, self.config.nm_port)
 
-    def send_valid(self) -> None:
+    @property
+    def valid_payloads(self) -> list[bytes]:
+        """Valid NM payload list (mirror of the ECU list)."""
+        return list(self.config.nm_valid_payloads)
+
+    def send_valid(self, payload: bytes | None = None) -> None:
+        """Send a valid payload (default: first in the list)."""
+        data = payload or self.config.nm_valid_payload
         with self._lock:
-            send_datagram(self._socket, self.config.nm_valid_payload, self._address)
+            send_datagram(self._socket, data, self._address)
 
     def send_invalid(self, payload: bytes = INVALID_PAYLOAD) -> None:
         with self._lock:

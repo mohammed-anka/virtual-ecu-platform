@@ -27,6 +27,19 @@ properties and the evidence report (ITF attribute plugin).
 
 Offline framework tests (``@pytest.mark.offline``) do not need a
 running ECU and are exempt from the wait-for-Running fixture.
+
+Tests use ONE main fixture, ``ecu``, and take everything from it::
+
+    def test_example(ecu):
+        assert ecu.nm_manager.keepalive_running
+        ecu.diagnostic_manager.send_uds("3E 00").validate()
+        ecu.diag.tester_present()
+        ecu.ssh_manager.execute("whoami")
+        ecu.config.ecu_ip, ecu.ecu_host, ecu.diag_port
+
+Per-test clients/managers (diag, someip, sd, diagnostic_manager,
+ssh_manager, dlt_capture) are created lazily on first access and
+closed after the test; nm_manager/config/target are session-wide.
 """
 
 from __future__ import annotations
@@ -135,6 +148,17 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
         if "offline" not in item.keywords:
             item.fixturenames.append("ecu_ready")
+        # Tests take everything from the main `ecu` fixture only
+        # (pytest built-ins such as tmp_path/capsys are exempt).
+        allowed = {"ecu", "ecu_ready", "tmp_path", "capsys",
+                   "capsysbinary", "capfd", "monkeypatch", "request"}
+        used = set(getattr(item._fixtureinfo, "argnames", []))
+        extra = used - allowed
+        if extra:
+            raise pytest.UsageError(
+                f"{item.nodeid}: tests must use only the main "
+                f"`ecu` fixture (ecu.<name>), not {sorted(extra)}"
+            )
 
 
 # ------------------------------------------------------------------
@@ -204,84 +228,137 @@ def ecu_ready(target) -> None:
     return None
 
 
-@pytest.fixture()
-def diag(target):
-    client = target.diag()
-    yield client
-    client.close()
+class EcuTestContext:
+    """Everything a test needs, yielded by the main ``ecu`` fixture.
 
-
-@pytest.fixture()
-def someip(target):
-    client = target.someip()
-    yield client
-    client.close()
-
-
-@pytest.fixture()
-def sd(target):
-    client = target.sd()
-    yield client
-    client.close()
-
-
-@pytest.fixture()
-def diagnostic_manager(target):
-    """DiagnosticManager API: send UDS, validated response."""
-    manager = target.diagnostics()
-    yield manager
-    manager.close()
-
-
-@pytest.fixture()
-def ssh_manager(target):
-    """SshManager API (Paramiko, key-only root)."""
-    manager = target.ssh()
-    yield manager
-    manager.close()
-
-
-@pytest.fixture()
-def dlt_capture(target):
-    """DLT log capture around one test (ITF DLT plugin role)."""
-    capture = DltLogCapture(target).start()
-    yield capture
-    capture.stop()
-
-
-@pytest.fixture()
-def native_cpu_burnout(diag, target_config):
-    """cpu_burnout app info from DID 0xF104.
-
-    Locally (no Docker image / native build) the app may be absent:
-    skip with instructions. In CI ECU_REQUIRE_NATIVE_APPS=1 turns
-    absence or an incompatible target into a hard failure, so the
-    native path can never silently stop being tested.
+    Session-wide values are plain attributes; per-test clients and
+    managers are created lazily on first access (fresh session /
+    security state per test) and closed by ``close()``.
     """
-    status = diag.native_apps()
-    app = next(
-        (a for a in status["apps"] if a["name"] == "cpu_burnout"), None
+
+    def __init__(self, target, target_config, ecu_config, nm_manager):
+        self.target = target
+        self.target_config = target_config
+        self.config = ecu_config
+        self.ecu_config = ecu_config
+        self.nm_manager = nm_manager
+        self.ecu_host = target_config.host
+        self.diag_port = target_config.diag_port
+        self.someip_port = target_config.someip_port
+        self.sd_port = target_config.sd_port
+        self._created = {}
+
+    def _lazy(self, name, factory):
+        if name not in self._created:
+            self._created[name] = factory()
+        return self._created[name]
+
+    @property
+    def diag(self):
+        """Connected DiagnosticClient (fresh per test)."""
+        return self._lazy("diag", self.target.diag)
+
+    @property
+    def someip(self):
+        """SomeIpClient for VehicleService method calls."""
+        return self._lazy("someip", self.target.someip)
+
+    @property
+    def sd(self):
+        """SdClient for discovery/subscription + notifications."""
+        return self._lazy("sd", self.target.sd)
+
+    @property
+    def diagnostic_manager(self):
+        """DiagnosticManager API: send UDS, validated response."""
+        return self._lazy("diagnostic_manager",
+                          self.target.diagnostics)
+
+    @property
+    def ssh_manager(self):
+        """SshManager API (Paramiko, key-only root).
+
+        Created directly from config (no connection until execute);
+        SSH tests themselves are capability-gated by marker.
+        """
+        from framework.ssh_manager import SshManager
+
+        return self._lazy(
+            "ssh_manager", lambda: SshManager(self.config)
+        )
+
+    @property
+    def dlt_capture(self):
+        """DLT log capture started on first access (ITF DLT role)."""
+        return self._lazy(
+            "dlt_capture",
+            lambda: DltLogCapture(self.target).start(),
+        )
+
+    @property
+    def native_cpu_burnout(self):
+        """cpu_burnout app info from DID 0xF104.
+
+        Locally (no Docker image / native build) the app may be
+        absent: skip with instructions. In CI
+        ECU_REQUIRE_NATIVE_APPS=1 turns absence or an incompatible
+        target into a hard failure, so the native path can never
+        silently stop being tested.
+        """
+        if "native_cpu_burnout" not in self._created:
+            status = self.diag.native_apps()
+            app = next(
+                (a for a in status["apps"]
+                 if a["name"] == "cpu_burnout"), None
+            )
+            problem = None
+            if app is None:
+                problem = (
+                    "cpu_burnout not installed on the ECU "
+                    f"(apps_dir={status.get('apps_dir')!r}); build "
+                    "it with `cmake --preset linux-x86_64` in "
+                    "native_apps/, install to dist/, and start "
+                    "the ECU with ECU_NATIVE_APPS_DIR="
+                    "native_apps/build/linux-x86_64/dist "
+                    "(see docs/getting-started.md)"
+                )
+            elif not app["compatible"]:
+                problem = (
+                    f"cpu_burnout built for {app['built_target']} "
+                    f"but ECU platform is {status['platform']}"
+                )
+            if problem:
+                if self.target_config.require_native_apps:
+                    pytest.fail(problem)
+                pytest.skip(problem)
+            self._created["native_cpu_burnout"] = app
+        return self._created["native_cpu_burnout"]
+
+    def close(self):
+        for name, obj in reversed(list(self._created.items())):
+            if name == "dlt_capture":
+                obj.stop()
+            elif hasattr(obj, "close"):
+                obj.close()
+        self._created.clear()
+
+
+@pytest.fixture()
+def ecu(target, target_config, ecu_config, nm_manager):
+    """Main fixture: the only fixture tests use.
+
+    Yields an EcuTestContext with nm_manager, diagnostic_manager,
+    ssh_manager, diag, someip, sd, dlt_capture, native_cpu_burnout,
+    config/ecu_config, target, target_config, ecu_host and ports::
+
+        def test_example(ecu):
+            assert ecu.nm_manager.keepalive_running
+    """
+    context = EcuTestContext(
+        target, target_config, ecu_config, nm_manager
     )
-    problem = None
-    if app is None:
-        problem = (
-            "cpu_burnout not installed on the ECU "
-            f"(apps_dir={status.get('apps_dir')!r}); build it with "
-            "`cmake --preset linux-x86_64` in native_apps/, install "
-            "to dist/, and start the ECU with "
-            "ECU_NATIVE_APPS_DIR=native_apps/build/linux-x86_64/dist "
-            "(see docs/getting-started.md)"
-        )
-    elif not app["compatible"]:
-        problem = (
-            f"cpu_burnout built for {app['built_target']} but ECU "
-            f"platform is {status['platform']}"
-        )
-    if problem:
-        if target_config.require_native_apps:
-            pytest.fail(problem)
-        pytest.skip(problem)
-    return app
+    yield context
+    context.close()
 
 
 # ------------------------------------------------------------------

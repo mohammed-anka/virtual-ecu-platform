@@ -59,7 +59,7 @@ pytest -v                      # Docker ECU: ECU_HOST defaults to 172.28.0.10
 ECU_HOST=127.0.0.1 pytest -v   # local ECU process
 ```
 
-The suite (77 tests) waits for the ECU to report `Running`, then
+The suite (78 tests) waits for the ECU to report `Running`, then
 exercises discovery, SOME/IP calls/events, UDS diagnostics/security,
 DLT/health, app restart, and on-target native apps
 (`cpu_burnout`, triggered over diagnostics). Subsets: `pytest -m diagnostics` etc.

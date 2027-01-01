@@ -164,16 +164,34 @@ def test_cli_validate_and_plan(capsys):
 
 @pytest.mark.requires_capability("diagnostics", "dlt_logs")
 @pytest.mark.test_properties(test_type="integration")
-def test_target_roles_and_dlt_capture(target, dlt_capture, diag):
+def test_target_roles_and_dlt_capture(ecu):
     """Online: roles come from the target; DLT capture sees the test."""
-    assert target.config.host
-    diag.tester_present()
-    captured = dlt_capture.stop()
+    assert ecu.target.config.host
+    ecu.diag.tester_present()
+    captured = ecu.dlt_capture.stop()
     # Capture is a diff over DID 0xF102; it may legitimately be
     # empty if the ring buffer already held these records, so only
     # the shape is asserted here (filtering is covered offline).
     assert isinstance(captured, list)
-    assert target.dlt_logs(), "expected DLT records on the ECU"
+    assert ecu.target.dlt_logs(), "expected DLT records on the ECU"
+
+
+@pytest.mark.requires_capability("diagnostics", "nm")
+@pytest.mark.test_properties(test_type="integration")
+def test_main_ecu_fixture_yields_everything(ecu):
+    """The single main fixture carries managers/clients/config."""
+    assert ecu.nm_manager.keepalive_running
+    assert ecu.config.ecu_ip == ecu.ecu_host
+    assert ecu.ecu_config is ecu.config
+    assert ecu.diag_port == ecu.config.diagnostic_port
+    assert ecu.someip_port == ecu.config.someip_port
+    assert ecu.sd_port == ecu.config.sd_port
+    assert ecu.target_config.host == ecu.ecu_host
+    assert ecu.target.config is ecu.target_config
+    ecu.diagnostic_manager.send_uds("3E 00").validate()
+    ecu.diag.tester_present()
+    assert ecu.ssh_manager.config is ecu.config
+    assert ecu.someip is not None and ecu.sd is not None
 
 
 @offline
@@ -268,6 +286,8 @@ def test_ecu_config_defaults_and_env():
     assert cfg.tester_address == 0x0E80
     assert cfg.diagnostic_port == 13400
     assert cfg.nm_port == 30502
+    assert cfg.nm_valid_payloads == (bytes.fromhex("4E4D3301"),)
+    assert cfg.nm_valid_payload == cfg.nm_valid_payloads[0]
     assert cfg.nm_debounce_s == 2.0
     assert cfg.nm_bus_sleep_timeout_s == 5.0
     cfg = EcuConfig.from_env(

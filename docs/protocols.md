@@ -240,8 +240,14 @@ Contexts: `BOOT`, `EMGR`, `STAT`, `SOME`, `SD`, `DIAG`, `HLTH`, `NAPP`,
 
 ## NM3 network management (UDP 30502)
 
-AUTOSAR NM3-style: the framework must keep sending the defined
-valid payload to keep the ECU awake.
+AUTOSAR NM3-style: the framework must keep sending a defined
+valid payload to keep the ECU awake. Developers add/change valid
+payloads in the `VALID_PAYLOADS` list in
+`ecu/network_manager/network_manager.py` (mirror:
+`NM_VALID_PAYLOADS` in `system_tests/framework/config.py`);
+runtime `add_valid_payload`/`remove_valid_payload`/
+`set_valid_payloads` also exist, and a deployment may override via
+`network_management.valid_payloads` in `ecu_config.json`.
 
 | Payload | Meaning |
 | --- | --- |

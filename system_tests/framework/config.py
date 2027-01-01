@@ -23,6 +23,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SSH_KEY = REPO_ROOT / "system_tests" / "keys" / "ecu_debug_ed25519"
 
+# DEVELOPER: mirror of VALID_PAYLOADS in
+# ecu/network_manager/network_manager.py -- add/change payloads in
+# both lists.  The framework keep-alive sends the first payload;
+# any payload in the list keeps/wakes the ECU.
+NM_VALID_PAYLOADS: list[str] = [
+    "4E4D3301",
+]
+
 
 @dataclass(frozen=True)
 class EcuConfig:
@@ -39,11 +47,18 @@ class EcuConfig:
     someip_port: int = 30501
     sd_port: int = 30490
     nm_port: int = 30502
-    nm_valid_payload: bytes = bytes.fromhex("4E4D3301")
+    nm_valid_payloads: tuple[bytes, ...] = tuple(
+        bytes.fromhex(p) for p in NM_VALID_PAYLOADS
+    )
     nm_status_payload: bytes = bytes.fromhex("4E4D3302")
     nm_debounce_s: float = 2.0
     nm_bus_sleep_timeout_s: float = 5.0
     timeout_s: float = 5.0
+
+    @property
+    def nm_valid_payload(self) -> bytes:
+        """First valid NM payload (the keep-alive payload)."""
+        return self.nm_valid_payloads[0]
 
     @property
     def diag_ip(self) -> str:
@@ -92,7 +107,9 @@ class EcuConfig:
             "someip_port": self.someip_port,
             "sd_port": self.sd_port,
             "nm_port": self.nm_port,
-            "nm_valid_payload": self.nm_valid_payload.hex().upper(),
+            "nm_valid_payloads": [
+                p.hex().upper() for p in self.nm_valid_payloads
+            ],
             "nm_debounce_s": self.nm_debounce_s,
             "nm_bus_sleep_timeout_s": self.nm_bus_sleep_timeout_s,
         }
