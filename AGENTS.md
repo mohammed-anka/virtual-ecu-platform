@@ -30,7 +30,7 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), entrypoint (key-only SSH debug), run script, QEMU sketch |
 | `system_tests/keys/` | Repository SSH debug keypair (virtual ECU only; production `INCLUDE_SSH_DEBUG=0`) |
-| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 78 tests |
+| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 80 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | Change-aware CI: docs-only = no execution, test change = targeted suites, ECU change = everything, manual dispatch = requested suite |
 
@@ -84,8 +84,10 @@ touched stateful behaviour (tests must be repeatable).
    addresses or lifecycle details.
 4. **Black-box tests only:** assert on network behaviour (responses,
    NRCs, return codes, DID JSON), never on ECU internals; use the
-   main `ecu` fixture only (`ecu.diag`, `ecu.nm_manager`,
-   `ecu.diagnostic_manager`, …) and env config, no hard-coded
+   `BaseTestCase` classes only, APIs via `self.` (`self.diag`,
+   `self.nm_manager`, `self.diagnostic_manager`, …; wrapper in
+   `framework/base.py`, main `ecu` fixture bound automatically)
+   and env config, no hard-coded
    sockets in tests.
 5. **Tests are order-independent and repeatable** against one ECU
    instance: reset shared state you change (cruise target, session).
@@ -139,6 +141,10 @@ touched stateful behaviour (tests must be repeatable).
 - SSH execution → `framework/ssh_manager.py` (Paramiko, key-only)
 - UDS send/validate → `framework/diagnostic_manager.py`;
   manager config → `framework/config.py` (`EcuConfig`)
+- Test base class/wrapper → `framework/base.py`
+  (`BaseTestCase` setup/teardown, `EcuApiWrapper` self.* APIs)
+- Test output (execution.log/junit.xml/test_cases_data) →
+  `framework/output.py` + `conftest.py` hooks
 - Test fixtures/env vars → `system_tests/conftest.py`
 - Target profiles/capabilities/evidence → `system_tests/framework/`
   (`targets.py`, `logs.py`, `evidence.py`, `cli.py`); ITF mapping
@@ -151,7 +157,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "77" wherever it appears: README, docs).
+  (and the count "80" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,

@@ -38,7 +38,7 @@ system_tests/
 │   ├── test_native_apps.py    9 tests, marker: native
 │   ├── test_ssh.py            3 tests, marker: ssh
 │   ├── test_network_management.py 3 tests, marker: nm
-│   └── test_framework.py      18 tests, marker: framework (16 offline)
+│   └── test_framework.py      20 tests, marker: framework (18 offline)
 └── README.md              short run reference
 ```
 
@@ -85,30 +85,65 @@ valid NM payload so the ECU stays awake during the run.
 is written to JUnit XML properties and the evidence report,
 together with the active profile/host.
 
-## Fixtures (`conftest.py`)
+## Test classes, base class and fixtures
 
-Tests use **one main fixture, `ecu`**, and take everything from
-it (enforced at collection; pytest built-ins exempt):
+Test cases are classes extending `framework.base.BaseTestCase`.
+All APIs live on `EcuApiWrapper`, which the base class extends, so
+tests call them through `self` — no fixture parameters, no manager
+imports. Optional `setup()`/`teardown()` per class run around
+each test method: `setup()` -> test -> `teardown()` (teardown
+also on failure). Collection enforces the base class and rejects
+direct fixture use (pytest built-ins exempt). The main `ecu`
+fixture in `conftest.py` is bound automatically before `setup()`.
 
 ```python
-def test_example(ecu):
-    assert ecu.nm_manager.keepalive_running
-    ecu.diagnostic_manager.send_uds("3E 00").validate()
-    ecu.diag.tester_present()
-    ecu.ssh_manager.execute("whoami")
+from framework.base import BaseTestCase
+
+
+class TestNetworkManagement(BaseTestCase):
+    def setup(self):
+        ...  # optional
+
+    def test_keepalive(self):
+        assert self.nm_manager.keepalive_running
+        self.diagnostic_manager.send_uds("3E 00").validate()
+        self.ssh_manager.execute("whoami")
+
+    def teardown(self):
+        ...  # optional
 ```
 
 | Attribute | Provides |
 | --- | --- |
-| `ecu.nm_manager` | Session NM3 manager; keep-alive keeps ECU awake |
-| `ecu.diagnostic_manager` | `DiagnosticManager` UDS API (fresh per test) |
-| `ecu.ssh_manager` | Paramiko `SshManager`, key-only root |
-| `ecu.diag` / `ecu.someip` / `ecu.sd` | Protocol clients (fresh per test, lazy, closed after) |
-| `ecu.dlt_capture` | DLT capture started on first access; `stop()` diffs DID `0xF102` |
-| `ecu.native_cpu_burnout` | `cpu_burnout` entry from DID `0xF104`; skips locally if absent, fails if `ECU_REQUIRE_NATIVE_APPS=1` |
-| `ecu.config` / `ecu.ecu_config` | `EcuConfig` (SSH/diag/NM configuration) |
-| `ecu.target` / `ecu.target_config` | Live target + resolved profile |
-| `ecu.ecu_host`, `ecu.diag_port`, `ecu.someip_port`, `ecu.sd_port` | Connection parameters |
+| `self.nm_manager` | Session NM3 manager; keep-alive keeps ECU awake |
+| `self.diagnostic_manager` | `DiagnosticManager` UDS API (fresh per test) |
+| `self.ssh_manager` | Paramiko `SshManager`, key-only root |
+| `self.diag` / `self.someip` / `self.sd` | Protocol clients (fresh per test, lazy, closed after) |
+| `self.dlt_capture` | DLT capture started on first access; `stop()` diffs DID `0xF102` |
+| `self.native_cpu_burnout` | `cpu_burnout` entry from DID `0xF104`; skips locally if absent, fails if `ECU_REQUIRE_NATIVE_APPS=1` |
+| `self.config` / `self.ecu_config` | `EcuConfig` (SSH/diag/NM configuration) |
+| `self.target` / `self.target_config` | Live target + resolved profile |
+| `self.ecu_host`, `self.diag_port`, `self.someip_port`, `self.sd_port` | Connection parameters |
+| `self.send_uds()`, `self.ssh_execute()`, `self.nm_status()`, `self.log` | Convenience shortcuts + logger |
+
+## Output: execution log, JUnit XML, per-test data
+
+Every run writes the output folder (`system_tests/output/`,
+override `--ecu-output-dir` / `ECU_OUTPUT_DIR`):
+
+```
+output/
+  execution.log     full log: framework/test logging, print
+                    statements, per-phase results, tracebacks
+  junit.xml         JUnit XML results
+  test_cases_data/  one folder tree per pytest node id, e.g.
+    tests/test_platform.py/TestPlatform/test_ecu_booted_to_running/
+      execution.log   split log for this test case only
+      result.json     outcome + duration
+```
+
+A failure is analysed from its own `test_cases_data/...` folder
+without searching the full log. CI uploads `output/` as artifact.
 
 Client highlights: `DiagnosticClient.request()` raises
 `NegativeResponse(sid, nrc)` on `0x7F` replies and offers
@@ -121,7 +156,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (78 tests)
+## Test inventory (80 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -217,7 +252,7 @@ makes absence a failure.
 | `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
 | `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
 
-### `tests/test_framework.py` — marker `framework` (18, 16 offline)
+### `tests/test_framework.py` — marker `framework` (20, 18 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -297,7 +332,7 @@ Markers are declared in `pytest.ini` and enforced with
 
 1. Pick the file matching the area (or create `tests/test_<area>.py`
    and register a marker in `pytest.ini` if you add one).
-2. Use the main `ecu` fixture (`ecu.diag` / `ecu.someip` / `ecu.sd`) — never open raw
+2. Extend `BaseTestCase` and use `self.diag` / `self.someip` / `self.sd` — never open raw
    sockets to hard-coded addresses, and never import from `ecu/`.
 3. Assert on wire behaviour (responses, NRCs, return codes, DID
    JSON), not on ECU internals.
@@ -320,10 +355,10 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 78 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 80 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
-| `target` fixture, roles instead of addresses | Main `ecu` fixture yields target/managers/clients/config; tests use only `ecu.<name>` |
+| `target` fixture, roles instead of addresses | `BaseTestCase`/`EcuApiWrapper`: tests use only `self.<name>`; main `ecu` fixture bound automatically |
 | DLT plugin (capture/query) | `dlt_capture` fixture over DID `0xF102` (our DLT is DLT-style, no daemon wire protocol) |
 | Attribute plugin (traceability in JUnit XML) | `test_properties` marker → JUnit properties + evidence |
 | Target file + overrides, plan/validate before hardware | Profiles + env/CLI overrides; `--ecu-plan`, `framework validate/plan/doctor` |

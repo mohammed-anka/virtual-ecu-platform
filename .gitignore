@@ -15,3 +15,7 @@ native_apps/build/
 # ITF-style evidence run directory
 system_tests/itf-run/
 itf-run/
+
+# Test output (execution.log, junit.xml, test_cases_data/)
+system_tests/output/
+output/
