@@ -229,6 +229,13 @@ real-time design.
   multicast offers, but the tested, reliable path is unicast
   FindService to the ECU address — multicast inside Docker/CI is
   unreliable. The SD flags byte advertises unicast support.
+- **Plain DoIP only — no TLS, by design.** Diagnostics run
+  unencrypted on TCP+UDP `13400`. TLS (including TLS DoIP on port
+  `3496`) is intentionally out of scope for this ECU: it is not a
+  missing feature or a roadmap item, and it should not be added
+  unless the project owner reverses this decision. The trade-off
+  is that the ECU must only run on trusted networks (see
+  [Limitations](#limitations-and-stubs)).
 - **Diagnostics as the observability channel.** Platform state that
   a tester legitimately needs — ECU state, app list, DLT logs,
   health — is exposed as JSON DIDs (`0xF100`–`0xF103`) instead of a
@@ -279,9 +286,10 @@ Honest list — do not document or rely on these as real behaviour:
   image.
 - **DoIP subset:** ISO 13400-2:2019 identification/announcement,
   routing activation, alive check, entity status, power mode and
-  diagnostic ACK/NACK are implemented; no TLS DoIP (port 3496), no
-  OEM activation-type authentication, one tester address per
-  connection, announcement broadcast is best-effort.
+  diagnostic ACK/NACK are implemented; no OEM activation-type
+  authentication, one tester address per connection, announcement
+  broadcast is best-effort. (The absence of TLS is a deliberate
+  design decision — see above — not a limitation of this subset.)
 - **No security boundary:** anyone who can reach the ports can use
   diagnostics and, with the documented seed/key, restart apps. Run
   it only on trusted networks.
