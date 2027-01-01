@@ -258,7 +258,7 @@ jobs:
               2>&1 | tee pytest-output.txt
           fi
 
-- name: Test results summary
+      - name: Test results summary
         if: always() && needs.changes.outputs.mode != 'none'
         working-directory: system_tests
         run: python -m framework.summary output/junit.xml
