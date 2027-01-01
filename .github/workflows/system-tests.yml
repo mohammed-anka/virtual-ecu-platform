@@ -204,18 +204,7 @@ jobs:
         if: needs.changes.outputs.need_ecu == 'true'
         run: docker compose -f image/docker-compose.yml up -d
 
-      - name: NM3 keep-alive (valid payload keeps ECU awake)
-        if: needs.changes.outputs.need_ecu == 'true'
-        run: |
-          nohup python3 -c "
-          import socket, time
-          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-          while True:
-              s.sendto(bytes.fromhex('4E4D3301'), ('172.28.0.10', 30502))
-              time.sleep(0.5)
-          " > nm-keepalive.log 2>&1 &
-          echo $! > nm-keepalive.pid
-
+      
       - name: Wait for ECU diagnostics port
         if: needs.changes.outputs.need_ecu == 'true'
         run: |
@@ -235,6 +224,10 @@ jobs:
         if: needs.changes.outputs.mode != 'none'
         with:
           python-version: "3.12"
+
+      - name: Install libdlt (BMW python-dlt runtime)
+        if: needs.changes.outputs.mode != 'none'
+        run: sudo add-apt-repository -y universe && sudo apt-get update && (sudo apt-get install -y libdlt2t64 || sudo apt-get install -y libdlt2 || echo "libdlt unavailable, BMW python-dlt will use built-in parser fallback")
 
       - name: Install test dependencies
         if: needs.changes.outputs.mode != 'none'

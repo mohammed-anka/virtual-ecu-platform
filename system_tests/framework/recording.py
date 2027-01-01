@@ -2,7 +2,8 @@
 
 Started by conftest for every run (when an ECU is reachable):
 
-- ``output/dlt.jsonl`` + ``output/dlt.log`` + ``output/recording.dlt``
+- ``output/recording.dlt`` (binary AUTOSAR DLT, BMW python-dlt /
+  DLT Viewer) + ``output/dlt.jsonl`` + ``output/dlt.log``
   DLT for the whole execution (live stream, reconnecting).
 - ``output/packets.jsonl`` + ``output/packets.pcap``
   tcpdump/packet recording for the whole execution.
@@ -28,6 +29,7 @@ class ExecutionRecorder:
         self.dlt_port = dlt_port
         self.output_dir = Path(output_dir)
         self.dlt_records: list[dict] = []
+        self.dlt_frames: list[bytes] = []  # binary .dlt storage frames
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -40,7 +42,59 @@ class ExecutionRecorder:
             daemon=True,
         )
         self._thread.start()
+        threading.Thread(
+            target=self._dlt_binary_loop,
+            name="dlt-binary-recorder", daemon=True,
+        ).start()
         return self
+
+    def _dlt_binary_loop(self) -> None:
+        """Binary AUTOSAR DLT stream for recording.dlt files."""
+        import struct as _struct
+
+        while not self._stop.is_set():
+            try:
+                sock = socket.create_connection(
+                    (self.host, self.dlt_port), timeout=2.0
+                )
+            except OSError:
+                self._stop.wait(0.5)
+                continue
+            try:
+                sock.sendall(b'{"format": "dlt", "backlog": true}\n')
+                sock.settimeout(0.5)
+                buffer = b""
+                while not self._stop.is_set():
+                    try:
+                        chunk = sock.recv(8192)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    # Split storage frames: 16-byte storage header
+                    # + standard header length at offset 18.
+                    while len(buffer) >= 20 and buffer[:3] == b"DLT":
+                        length = _struct.unpack_from(
+                            ">H", buffer, 18
+                        )[0]
+                        total = 16 + length
+                        if len(buffer) < total:
+                            break
+                        frame, buffer = buffer[:total], buffer[total:]
+                        with self._lock:
+                            self.dlt_frames.append(frame)
+                    if buffer and buffer[:3] != b"DLT":
+                        nxt = buffer.find(b"DLT")
+                        buffer = buffer[nxt:] if nxt >= 0 else b""
+            except OSError:
+                pass
+            finally:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            self._stop.wait(0.3)
 
     def _dlt_loop(self) -> None:
         """Live DLT stream with reconnect (ECU may boot/sleep)."""
@@ -88,13 +142,19 @@ class ExecutionRecorder:
                     pass
             self._stop.wait(0.3)
 
-    def dlt_marker(self) -> int:
+    def dlt_marker(self) -> tuple[int, int]:
         with self._lock:
-            return len(self.dlt_records)
+            return (len(self.dlt_records), len(self.dlt_frames))
 
-    def dlt_since(self, marker: int) -> list[dict]:
+    def dlt_since(self, marker) -> list[dict]:
+        index = marker[0] if isinstance(marker, tuple) else marker
         with self._lock:
-            return list(self.dlt_records[marker:])
+            return list(self.dlt_records[index:])
+
+    def dlt_frames_since(self, marker) -> list[bytes]:
+        index = marker[1] if isinstance(marker, tuple) else 0
+        with self._lock:
+            return list(self.dlt_frames[index:])
 
     @staticmethod
     def write_dlt(records, directory) -> None:
@@ -116,6 +176,10 @@ class ExecutionRecorder:
         """Per-test-case DLT + tcpdump pcap in the test case folder."""
         directory = Path(directory)
         self.write_dlt(self.dlt_since(dlt_marker), directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "recording.dlt").write_bytes(
+            b"".join(self.dlt_frames_since(dlt_marker))
+        )
         capture = PacketCapture()
         capture._marker = packet_marker
         capture.export_jsonl(directory / "packets.jsonl")
@@ -130,6 +194,9 @@ class ExecutionRecorder:
         with self._lock:
             records = list(self.dlt_records)
         self.write_dlt(records, self.output_dir)
+        with self._lock:
+            frames = list(self.dlt_frames)
+        (self.output_dir / "recording.dlt").write_bytes(b"".join(frames))
         capture = PacketCapture()
         capture._marker = self._packet_marker
         capture.export_jsonl(self.output_dir / "packets.jsonl")
