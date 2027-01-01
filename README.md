@@ -32,7 +32,7 @@ against it.
 | `ecu/state_manager/` | ECU state machine: Off → Startup → Running → Update/Shutdown |
 | `ecu/someip/` | SOME/IP application (VehicleService) with real binary header |
 | `ecu/someip_sd/` | SOME/IP-SD Offer/Find/Subscribe, service registry with TTL |
-| `ecu/diagnostic_manager/` | UDS diagnostics over DoIP-style TCP framing |
+| `ecu/diagnostic_manager/` | UDS diagnostics over DoIP (ISO 13400-2:2019) TCP framing |
 | `ecu/dlt_manager/` | DLT-style logging: contexts, levels, ring buffer |
 | `ecu/health_manager/` | Heartbeat watchdog supervision |
 | `ecu/persistency/` | Key-value storage surviving restarts |
@@ -53,7 +53,7 @@ dedicated docker bridge network (`172.28.0.0/24`).
 
 | Interface | Address | Purpose |
 | --- | --- | --- |
-| UDS diagnostics | `172.28.0.10:13400/tcp` | DoIP-framed UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E) |
+| UDS diagnostics | `172.28.0.10:13400/tcp` | DoIP ISO 13400-2:2019 UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E) |
 | SOME/IP | `172.28.0.10:30501/udp` | VehicleService `0x1234` method calls + events |
 | SOME/IP-SD | `172.28.0.10:30490/udp` | OfferService / FindService / SubscribeEventgroup |
 

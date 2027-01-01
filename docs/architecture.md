@@ -82,7 +82,7 @@ flowchart TB
 | State Manager | Guarded ECU state machine (Off/Startup/Running/Update/Shutdown), transition history, listeners | `ecu/state_manager/state_manager.py` |
 | SOME/IP application | VehicleService `0x1234`: GetSpeed, SetCruiseTarget, GetOdometer, SpeedChanged event; vehicle simulation; subscriber notifications | `ecu/someip/someip.py` |
 | SOME/IP-SD | Offer/Find/SubscribeEventgroup, service registry with TTL expiry and periodic re-offer, endpoint options | `ecu/someip_sd/someip_sd.py` |
-| Diagnostic Manager | UDS over DoIP-framed TCP: sessions, reset, DID reads, SecurityAccess, RoutineControl app restart, TesterPresent; per-connection tester session state | `ecu/diagnostic_manager/diagnostic_manager.py` |
+| Diagnostic Manager | UDS over DoIP (ISO 13400-2:2019) TCP: sessions, reset, DID reads, SecurityAccess, RoutineControl app restart, TesterPresent; per-connection tester session state | `ecu/diagnostic_manager/diagnostic_manager.py` |
 | DLT Manager | Timestamped log records with context + level, 1000-record ring buffer, console echo, query API | `ecu/dlt_manager/dlt_manager.py` |
 | Health Manager | Heartbeat supervision with deadlines; watchdog thread flags misses to DLT | `ecu/health_manager/health_manager.py` |
 | Persistency | Atomic JSON key-value store surviving restarts (cruise target, odometer) | `ecu/persistency/persistency.py` |
@@ -166,7 +166,7 @@ threads with a 2 s timeout.
 | Item | Value | Notes |
 | --- | --- | --- |
 | ECU Ethernet address | `172.28.0.10` | Fixed via docker-compose on bridge `172.28.0.0/24`, gateway `172.28.0.1` |
-| Diagnostics | `172.28.0.10:13400/tcp` | UDS payloads in DoIP-style frames (payload type `0x8001`) |
+| Diagnostics | `172.28.0.10:13400/tcp` | UDS payloads in DoIP frames, ISO 13400-2:2019 version `0x03` (payload type `0x8001`) |
 | SOME/IP VehicleService | `172.28.0.10:30501/udp` | Service `0x1234`, instance `0x0001` |
 | SOME/IP-SD | `172.28.0.10:30490/udp` | Multicast `224.0.0.1` joined/attempted; unicast to the ECU always answered |
 | Advertised endpoint | `ECU_ADVERTISED_HOST` (default `172.28.0.10`) | Put into the SD IPv4 Endpoint option; set to `127.0.0.1` for local runs |

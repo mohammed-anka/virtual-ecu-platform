@@ -104,16 +104,18 @@ unicast is the supported path. See
 
 ## UDS diagnostics
 
-Transport: TCP 13400. Each frame is a DoIP-style header + UDS
-payload. This is DoIP *framing* only — no vehicle announcement,
+Transport: TCP 13400. Each frame is a DoIP header + UDS payload,
+protocol version `0x03` per **ISO 13400-2:2019** (version `0x01` =
+2010 edition, `0x02` = 2012, `0x03` = 2019). This is DoIP *framing*
+only — no vehicle announcement,
 routing activation, or alive-check payload types.
 
 DoIP header (8 bytes):
 
 | Offset | Size | Field | Value |
 | --- | --- | --- | --- |
-| 0 | 1 | Protocol Version | `0x02` |
-| 1 | 1 | Inverse Version | `0xFD` |
+| 0 | 1 | Protocol Version | `0x03` (ISO 13400-2:2019) |
+| 1 | 1 | Inverse Version | `0xFC` |
 | 2 | 2 | Payload Type | `0x8001` diagnostic message |
 | 4 | 4 | Payload Length | UDS payload bytes following |
 

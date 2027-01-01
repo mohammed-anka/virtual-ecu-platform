@@ -123,8 +123,8 @@ sequenceDiagram
     DM-->>T: 62 F100 {"state":"Running","history":[...]}
 ```
 
-All payloads travel inside DoIP-style frames (version `0x02`,
-inverse `0xFD`, type `0x8001`, length). Negative responses are
+All payloads travel inside DoIP frames per ISO 13400-2:2019
+(version `0x03`, inverse `0xFC`, type `0x8001`, length). Negative responses are
 `7F <SID> <NRC>` — see [protocols.md](protocols.md).
 
 ## 6. Application restart via RoutineControl
@@ -183,7 +183,7 @@ flowchart TD
     B["./image/run_ecu.sh --local<br/>(process, 127.0.0.1)"] --> D["ECU_HOST=127.0.0.1 pytest -v"]
     C --> E["ecu_ready fixture: TesterPresent +<br/>DID F100 == Running (60 s timeout)"]
     D --> E
-    E --> F["27 tests: platform / diagnostics / SOME/IP+SD"]
+    E --> F["29 tests: platform / diagnostics / SOME/IP+SD"]
     F --> G["./image/run_ecu.sh --down<br/>or Ctrl-C"]
 ```
 

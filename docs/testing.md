@@ -54,7 +54,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (27 tests)
+## Test inventory (29 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -68,10 +68,12 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_restart_application_via_routine_control` | Extended + unlock → restart `someip_application`; count ≥ 1; SOME/IP answers again |
 | `test_restart_requires_security_unlock` | Restart while locked → NRC `0x33` |
 
-### `tests/test_diagnostics.py` — marker `diagnostics` (11)
+### `tests/test_diagnostics.py` — marker `diagnostics` (13)
 
 | Test | Verifies |
 | --- | --- |
+| `test_doip_protocol_version_is_iso_13400_2019` | Raw frame version `0x03`/inverse `0xFC` answered in kind |
+| `test_doip_old_protocol_version_rejected` | Version `0x02` (2012) frame gets no response |
 | `test_tester_present` | `3E 00` → `7E 00` |
 | `test_session_control_extended_and_back` | `10 03`/`10 01` positive responses incl. P2/P2* length |
 | `test_session_control_invalid_subfunction` | `10 7F` → NRC `0x12` |

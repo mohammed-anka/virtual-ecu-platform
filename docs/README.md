@@ -64,7 +64,7 @@ virtual-ecu-platform/
 │   ├── state_manager/          ECU state machine
 │   ├── someip/                 VehicleService application (UDP 30501)
 │   ├── someip_sd/              service discovery (UDP 30490)
-│   ├── diagnostic_manager/     UDS over DoIP framing (TCP 13400)
+│   ├── diagnostic_manager/     UDS over DoIP ISO 13400-2:2019 (TCP 13400)
 │   ├── dlt_manager/            log contexts/levels/ring buffer
 │   ├── health_manager/         heartbeat watchdog
 │   ├── persistency/            JSON key-value store
@@ -77,7 +77,7 @@ virtual-ecu-platform/
 ├── system_tests/               pytest black-box system tests
 │   ├── conftest.py             env config + fixtures + wait-for-Running
 │   ├── clients/                independent diagnostic/SOME/IP/SD clients
-│   └── tests/                  27 tests in 3 files
+│   └── tests/                  29 tests in 3 files
 ├── docs/                       this documentation
 ├── .github/workflows/
 │   └── system-tests.yml        CI: build image → boot ECU → pytest
