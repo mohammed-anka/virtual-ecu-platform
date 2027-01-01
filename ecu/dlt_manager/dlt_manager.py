@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import socket
 import threading
 import time
@@ -25,6 +26,39 @@ class LogLevel(IntEnum):
     INFO = 4
     DEBUG = 5
     VERBOSE = 6
+
+
+def encode_dlt_storage_frame(record: dict, ecu_id: bytes = b"VECU") -> bytes:
+    """AUTOSAR DLT storage-format frame (verbose string payload).
+
+    Parseable by BMW CarIT python-dlt ``dlt.dlt.load`` and by the
+    framework's built-in parser.
+    """
+    level = LogLevel[record["level"]].value
+    context = record["context"].encode("ascii", "replace")[:4]
+    context = context.ljust(4, b"\x00")
+    text = record["message"].encode("utf-8") + b"\x00"
+    # verbose string argument: type info (STRG) + length + text
+    payload = struct.pack("<I", 0x00000200) + struct.pack(
+        "<H", len(text)
+    ) + text
+    msin = 0x01 | (level << 4)  # verbose, log message
+    extended = bytes([msin, 1]) + b"VECU" + context
+    timestamp = int(record["timestamp_s"] * 10000)
+    # HTYP: UEH | WEID | WTMS, version 1
+    htyp = 0x01 | 0x04 | 0x10 | (1 << 5)
+    length = 4 + 4 + 4 + len(extended) + len(payload)
+    standard = bytes([htyp, record.get("seq", 0) & 0xFF]) + struct.pack(
+        ">H", length
+    ) + ecu_id.ljust(4, b"\x00")[:4] + struct.pack(">I", timestamp)
+    now = time.time()
+    storage = (
+        b"DLT\x01"
+        + struct.pack("<I", int(now))
+        + struct.pack("<I", int((now % 1) * 1_000_000))
+        + ecu_id.ljust(4, b"\x00")[:4]
+    )
+    return storage + standard + extended + payload
 
 
 class DltManager:
@@ -129,6 +163,15 @@ class DltManager:
             return False
         return True
 
+    @staticmethod
+    def _send_record(conn, flt: dict, record: dict) -> None:
+        if flt.get("format") == "dlt":
+            conn.sendall(encode_dlt_storage_frame(record))
+        else:
+            conn.sendall(
+                (json.dumps(record) + "\n").encode("utf-8")
+            )
+
     def _serve_subscriber(self, conn: socket.socket) -> None:
         """First line: JSON filter; then matching records stream live."""
         try:
@@ -151,9 +194,7 @@ class DltManager:
                     r for r in self._records if self._matches(r, flt)
                 ] if flt.get("backlog") else []
             for record in backlog:
-                conn.sendall(
-                    (json.dumps(record) + "\n").encode("utf-8")
-                )
+                self._send_record(conn, flt, record)
             # Keep the connection open until the client goes away.
             while conn.recv(4096):
                 pass
@@ -187,9 +228,7 @@ class DltManager:
         for conn, flt in subscribers:
             if self._matches(record, flt):
                 try:
-                    conn.sendall(
-                        (json.dumps(record) + "\n").encode("utf-8")
-                    )
+                    self._send_record(conn, flt, record)
                 except OSError:
                     pass
         if self._echo and level <= self._min_level:

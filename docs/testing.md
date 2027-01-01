@@ -38,7 +38,7 @@ system_tests/
 │   ├── native_apps/       9 test cases, marker: native
 │   ├── ssh/               3 test cases, marker: ssh
 │   ├── network_management/ 3 test cases, marker: nm
-│   └── framework_tests/   25 test cases, marker: framework (21 offline)
+│   └── framework_tests/   27 test cases, marker: framework (21 offline)
 └── README.md              short run reference
 ```
 
@@ -163,7 +163,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (92 tests)
+## Test inventory (94 tests)
 
 ### `tests/platform/` — marker `platform` (7)
 
@@ -259,7 +259,7 @@ makes absence a failure.
 | `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
 | `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
 
-### `tests/framework_tests/` — marker `framework` (25, 21 offline)
+### `tests/framework_tests/` — marker `framework` (27, 21 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -365,7 +365,7 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 92 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 94 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
 | `target` fixture, roles instead of addresses | `BaseTestCase`/`EcuApiWrapper`: tests use only `self.<name>`; main `ecu` fixture bound automatically |
@@ -469,3 +469,22 @@ Flow diagram: [flow-diagrams.md](flow-diagrams.md#7-github-actions-ci-flow).
 - **DTCs**: `self.diagnostic_manager.read_dtcs()`,
   `dtc_count()`, `supported_dtcs()`, `dtc_extended_data(code)`,
   `clear_dtcs()`, `fault_memory_status()`.
+
+- **Whole-execution recording**: every run records DLT and
+  tcpdump for the whole execution into `output/` (`dlt.jsonl`,
+  `dlt.log`, `packets.jsonl`, `packets.pcap`), and the slice for
+  each test case into its `test_cases_data/<node-id>/` folder
+  (same four files).
+- **DLT recorder (BMW CarIT python-dlt API)**:
+  `rec = self.dlt_recorder.start("x.dlt", context="DEM",
+  max_level="WARN")`, `rec.wait_for("DTC")`, `rec.stop()`,
+  `rec.query(contains="DTC")`. Records binary AUTOSAR DLT
+  storage format; parsing uses BMW CarIT python-dlt
+  (`dlt.dlt.load`, needs libdlt) when installed, else the
+  built-in parser for the same format.
+- **Tcpdump tool**: `rec = self.tcpdump.start("x.pcap",
+  bpf="host 172.28.0.10")`, `rec.stop()`,
+  `rec.filter(protocol="doip", contains_hex="03FC0004")`,
+  `rec.export_filtered("y.pcap", ...)`. Uses the real tcpdump
+  binary when permitted, else the instrumented sniffer
+  (`rec.mode` says which).

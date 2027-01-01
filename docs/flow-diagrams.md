@@ -193,7 +193,7 @@ flowchart TD
     B["./image/run_ecu.sh --local<br/>(process, 127.0.0.1)"] --> D["ECU_HOST=127.0.0.1 pytest -v"]
     C --> E["ecu_ready fixture: TesterPresent +<br/>DID F100 == Running (60 s timeout)"]
     D --> E
-    E --> F["92 tests: platform / diagnostics / SOME/IP+SD / native / framework"]
+    E --> F["94 tests: platform / diagnostics / SOME/IP+SD / native / framework"]
     F --> G["./image/run_ecu.sh --down<br/>or Ctrl-C"]
 ```
 

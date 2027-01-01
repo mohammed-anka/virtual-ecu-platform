@@ -109,6 +109,25 @@ class EcuApiWrapper:
         return self.ecu.dlt_stream
 
     @property
+    def dlt_recorder(self):
+        """DLT recorder (BMW python-dlt API): start/stop/filter.
+
+        ``rec = self.dlt_recorder.start("x.dlt", context="DEM")``,
+        ``rec.wait_for("DTC")``, ``records = rec.stop()``,
+        ``rec.query(contains="DTC")``.
+        """
+        return self.ecu.dlt_recorder
+
+    @property
+    def tcpdump(self):
+        """Tcpdump tool: start/stop recording, then filter pcap.
+
+        ``rec = self.tcpdump.start("x.pcap")``, ``rec.stop()``,
+        ``rec.filter(protocol="doip")``, ``rec.assert_seen(...)``.
+        """
+        return self.ecu.tcpdump
+
+    @property
     def packet_capture(self):
         """Packet sniffing + filtering over all framework traffic.
 
