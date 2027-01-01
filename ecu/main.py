@@ -25,6 +25,7 @@ from ecu.diagnostic_manager import DiagnosticManager
 from ecu.dlt_manager import DltManager
 from ecu.execution_manager import AppSpec, ExecutionManager
 from ecu.health_manager import HealthManager
+from ecu.native_app_manager import NativeAppManager
 from ecu.persistency import Persistency
 from ecu.someip import SomeIpApplication
 from ecu.someip.someip import INSTANCE_ID, SERVICE_ID
@@ -61,6 +62,14 @@ class VirtualEcu:
             dlt=self.dlt,
             on_subscribe=self._on_subscribe,
         )
+        native_cfg = config.get("native_apps", {})
+        self.native_app_manager = NativeAppManager(
+            apps_dir=native_cfg.get("dir", "/opt/ecu/native_apps"),
+            platform_os=native_cfg.get("platform_os"),
+            platform_arch=native_cfg.get("platform_arch"),
+            dlt=self.dlt,
+            health=self.health_manager,
+        )
         self.diagnostic_manager = DiagnosticManager(
             bind_host=net["bind_host"],
             port=int(net["diagnostic_port"]),
@@ -74,6 +83,9 @@ class VirtualEcu:
         self.diagnostic_manager.bind_execution_manager(
             self.execution_manager
         )
+        self.diagnostic_manager.bind_native_app_manager(
+            self.native_app_manager
+        )
         self._register_applications()
         self._shutdown_event = threading.Event()
 
@@ -83,6 +95,7 @@ class VirtualEcu:
             "persistency": self.persistency,
             "state_manager": self.state_manager,
             "health_manager": self.health_manager,
+            "native_app_manager": self.native_app_manager,
             "someip_sd": self.someip_sd,
             "someip_application": self.someip_app,
             "diagnostic_manager": self.diagnostic_manager,

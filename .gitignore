@@ -9,3 +9,5 @@ pytest-output.txt
 ecu-logs.txt
 persistency.json
 .DS_Store
+
+native_apps/build/

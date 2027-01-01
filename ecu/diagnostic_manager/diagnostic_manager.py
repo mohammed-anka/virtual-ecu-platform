@@ -41,7 +41,10 @@ UDS services (ISO 14229 subset, unchanged):
                                     recent DLT logs, health status
     0x27 SecurityAccess             seed/key (level 0x01/0x02)
     0x31 RoutineControl             0xFF01 restart application by name
-                                    (extended session + security unlock)
+                                    0xFF10 native test app start/stop/
+                                    results (subfunctions 01/02/03,
+                                    JSON parameters; both routines
+                                    need extended session + unlock)
     0x3E TesterPresent
 
 Negative responses use 0x7F <SID> <NRC> with standard NRC values.
@@ -128,6 +131,7 @@ SESSION_EXTENDED = 0x03
 
 NRC_SERVICE_NOT_SUPPORTED = 0x11
 NRC_SUBFUNCTION_NOT_SUPPORTED = 0x12
+NRC_INCORRECT_MESSAGE_LENGTH = 0x13
 NRC_CONDITIONS_NOT_CORRECT = 0x22
 NRC_REQUEST_SEQUENCE_ERROR = 0x24
 NRC_REQUEST_OUT_OF_RANGE = 0x31
@@ -142,8 +146,10 @@ DID_ECU_STATE = 0xF100
 DID_APPLICATION_LIST = 0xF101
 DID_DLT_LOGS = 0xF102
 DID_HEALTH_STATUS = 0xF103
+DID_NATIVE_APPS = 0xF104
 
 ROUTINE_RESTART_APPLICATION = 0xFF01
+ROUTINE_NATIVE_APP = 0xFF10
 
 _SECURITY_MASK = 0xDEADBEEF
 
@@ -203,6 +209,7 @@ class DiagnosticManager:
         dlt=None,
         health_manager=None,
         doip_config: dict | None = None,
+        native_app_manager=None,
     ) -> None:
         self._bind_host = bind_host
         self._port = port
@@ -211,6 +218,7 @@ class DiagnosticManager:
         self._execution_manager = execution_manager
         self._dlt = dlt
         self._health = health_manager
+        self._native_apps = native_app_manager
         cfg = doip_config or {}
         self.logical_address = int(
             cfg.get("logical_address", DEFAULT_ECU_LOGICAL_ADDRESS)
@@ -244,6 +252,9 @@ class DiagnosticManager:
     # reference cannot exist before registration).
     def bind_execution_manager(self, execution_manager) -> None:
         self._execution_manager = execution_manager
+
+    def bind_native_app_manager(self, native_app_manager) -> None:
+        self._native_apps = native_app_manager
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -798,6 +809,13 @@ class DiagnosticManager:
         if did == DID_HEALTH_STATUS:
             status = self._health.status() if self._health else {}
             return json.dumps({"health": status}).encode("utf-8")
+        if did == DID_NATIVE_APPS:
+            status = (
+                self._native_apps.status()
+                if self._native_apps
+                else {"platform": {}, "apps": []}
+            )
+            return json.dumps(status).encode("utf-8")
         return None
 
     def _security_access(
@@ -848,14 +866,16 @@ class DiagnosticManager:
             )
         subfunction = request[1]
         routine_id = struct.unpack_from(">H", request, 2)[0]
-        if subfunction != 0x01:  # startRoutine only
-            return self._negative(
-                SID_ROUTINE_CONTROL, NRC_SUBFUNCTION_NOT_SUPPORTED
-            )
-        if routine_id != ROUTINE_RESTART_APPLICATION:
-            return self._negative(
-                SID_ROUTINE_CONTROL, NRC_REQUEST_OUT_OF_RANGE
-            )
+        if routine_id == ROUTINE_RESTART_APPLICATION:
+            return self._routine_restart(session, subfunction, request)
+        if routine_id == ROUTINE_NATIVE_APP:
+            return self._routine_native_app(session, subfunction, request)
+        return self._negative(
+            SID_ROUTINE_CONTROL, NRC_REQUEST_OUT_OF_RANGE
+        )
+
+    def _routine_gate(self, session: _TesterSession) -> bytes | None:
+        """Extended session + security unlock, or the NRC to send."""
         if session.session != SESSION_EXTENDED:
             return self._negative(
                 SID_ROUTINE_CONTROL, NRC_CONDITIONS_NOT_CORRECT
@@ -864,6 +884,18 @@ class DiagnosticManager:
             return self._negative(
                 SID_ROUTINE_CONTROL, NRC_SECURITY_ACCESS_DENIED
             )
+        return None
+
+    def _routine_restart(
+        self, session: _TesterSession, subfunction: int, request: bytes
+    ) -> bytes:
+        if subfunction != 0x01:  # startRoutine only
+            return self._negative(
+                SID_ROUTINE_CONTROL, NRC_SUBFUNCTION_NOT_SUPPORTED
+            )
+        gate = self._routine_gate(session)
+        if gate is not None:
+            return gate
         app_name = request[4:].decode("utf-8", errors="replace").strip()
         if not app_name or self._execution_manager is None:
             return self._negative(
@@ -879,7 +911,64 @@ class DiagnosticManager:
         payload = json.dumps(info).encode("utf-8")
         return (
             bytes([0x71, 0x01])
-            + struct.pack(">H", routine_id)
+            + struct.pack(">H", ROUTINE_RESTART_APPLICATION)
+            + payload
+        )
+
+    def _routine_native_app(
+        self, session: _TesterSession, subfunction: int, request: bytes
+    ) -> bytes:
+        """Routine 0xFF10: native test app control.
+
+        Subfunction 0x01 startRoutine, 0x02 stopRoutine,
+        0x03 requestRoutineResults. The routine option record is a
+        UTF-8 JSON object, e.g.
+        {"app": "cpu_burnout", "duration_sec": 2, "threads": 1,
+         "intensity_percent": 50}
+        Start/stop need extended session + security unlock; results
+        are readable without (same as DID 0xF104).
+        """
+        if subfunction not in (0x01, 0x02, 0x03):
+            return self._negative(
+                SID_ROUTINE_CONTROL, NRC_SUBFUNCTION_NOT_SUPPORTED
+            )
+        if self._native_apps is None:
+            return self._negative(
+                SID_ROUTINE_CONTROL, NRC_CONDITIONS_NOT_CORRECT
+            )
+        if subfunction in (0x01, 0x02):
+            gate = self._routine_gate(session)
+            if gate is not None:
+                return gate
+        try:
+            options = json.loads(request[4:].decode("utf-8"))
+            if not isinstance(options, dict):
+                raise ValueError("options must be a JSON object")
+            app_name = options.pop("app")
+            if not isinstance(app_name, str) or not app_name:
+                raise ValueError("options.app must be a non-empty string")
+        except (ValueError, KeyError, UnicodeDecodeError) as exc:
+            self._log(f"native app routine: bad options: {exc}")
+            return self._negative(
+                SID_ROUTINE_CONTROL, NRC_INCORRECT_MESSAGE_LENGTH
+            )
+        # Import here to keep the diagnostic manager usable standalone.
+        from ecu.native_app_manager import NativeAppError
+
+        try:
+            if subfunction == 0x01:
+                info = self._native_apps.start_app(app_name, options)
+            elif subfunction == 0x02:
+                info = self._native_apps.stop_app(app_name)
+            else:
+                info = self._native_apps.app_status(app_name)
+        except NativeAppError as exc:
+            self._log(f"native app routine failed: {exc}")
+            return self._negative(SID_ROUTINE_CONTROL, exc.nrc)
+        payload = json.dumps(info).encode("utf-8")
+        return (
+            bytes([0x71, subfunction])
+            + struct.pack(">H", ROUTINE_NATIVE_APP)
             + payload
         )
 

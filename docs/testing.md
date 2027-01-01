@@ -34,6 +34,7 @@ system_tests/
 | `ECU_SOMEIP_PORT` | `30501` | SOME/IP UDP port |
 | `ECU_SD_PORT` | `30490` | SOME/IP-SD UDP port |
 | `ECU_WAIT_TIMEOUT` | `60` | Seconds to wait for ECU boot |
+| `ECU_REQUIRE_NATIVE_APPS` | unset | `1` = missing/incompatible native apps fail instead of skip (set in CI) |
 
 ## Fixtures (`conftest.py`)
 
@@ -44,24 +45,27 @@ system_tests/
 | `diag` | function | Connected `DiagnosticClient` (fresh session/security state per test), closed after |
 | `someip` | function | `SomeIpClient` for VehicleService method calls |
 | `sd` | function | `SdClient` for discovery/subscription; receives event notifications on the same socket |
+| `native_cpu_burnout` | function | `cpu_burnout` entry from DID `0xF104`; skips locally with build instructions if absent/incompatible, fails if `ECU_REQUIRE_NATIVE_APPS=1` |
 
 Client highlights: `DiagnosticClient.request()` raises
 `NegativeResponse(sid, nrc)` on `0x7F` replies and offers
 `tester_present`, `set_session`, `ecu_reset`, `read_did[_text|_json]`,
-`security_unlock`, `restart_application`. `SomeIpClient.call()`
+`security_unlock`, `restart_application`, and native-app helpers
+`native_apps`, `start_native_app`, `stop_native_app`,
+`native_app_status`, `wait_native_app`. `SomeIpClient.call()`
 retries UDP up to 3 times on a fresh socket (UDP is lossy; ICMP
 port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (42 tests)
+## Test inventory (51 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
 | Test | Verifies |
 | --- | --- |
 | `test_ecu_booted_to_running` | DID `0xF100`: state `Running`, history starts Off → Startup → Running |
-| `test_all_applications_running` | DID `0xF101`: all 7 expected apps present and `Running` |
+| `test_all_applications_running` | DID `0xF101`: all 8 expected apps present and `Running` |
 | `test_application_dependency_order` | Start order respects dependencies (DLT < SD < app; state < diagnostics) |
 | `test_dlt_logs_are_queryable` | DID `0xF102`: non-empty logs, known contexts, valid levels/messages |
 | `test_health_manager_reports_healthy` | DID `0xF103`: `someip_application` supervised and healthy |
@@ -113,6 +117,24 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_someip_invalid_cruise_target_rejected` | Target 999 km/h → ERROR `0x01` |
 | `test_sd_subscribe_and_speed_event_notification` | Subscribe → Ack; SpeedChanged notification received with plausible speed |
 
+### `tests/test_native_apps.py` — marker `native` (9)
+
+| Test | Verifies |
+| --- | --- |
+| `test_native_app_list_contains_cpu_burnout` | DID `0xF104`: cpu_burnout installed, `built_target` == platform, compatible |
+| `test_native_app_start_requires_security_unlock` | Extended but locked start → NRC `0x33` |
+| `test_cpu_burnout_short_run_finishes_with_result` | 2 s/1 thread/50 % run → finished, exit 0, result JSON sane |
+| `test_native_app_results_routine` | Routine `0xFF10` subfunction `03` returns state + result |
+| `test_cpu_burnout_stop_longer_run` | Stop a 30 s run → `stopped`, result duration < 30 |
+| `test_native_app_already_running_rejected` | Second start while running → NRC `0x22` |
+| `test_native_app_unknown_name_rejected` | Unknown app → NRC `0x31` |
+| `test_native_app_parameter_caps_enforced` | Duration/threads/intensity out of range, unknown param → NRC `0x31`, nothing started |
+| `test_native_app_malformed_options_rejected` | JSON without `app` → NRC `0x13` |
+
+Native tests skip locally when the payload is not installed (see
+`native_cpu_burnout` fixture); in CI `ECU_REQUIRE_NATIVE_APPS=1`
+makes absence a failure.
+
 Tests are order-independent and leave the vehicle stopped
 (cruise target reset to 0) so the suite can run repeatedly against
 the same ECU instance.
@@ -135,7 +157,20 @@ No-Docker ECU process:
 cd system_tests && ECU_HOST=127.0.0.1 pytest -v   # terminal 2
 ```
 
-Subsets: `pytest -m diagnostics`, `pytest -m platform`,
+Native tests in the no-Docker flow need the payload built and the
+ECU pointed at it, otherwise they skip with instructions:
+
+```bash
+cd native_apps && cmake --preset linux-x86_64 \
+  && cmake --build --preset linux-x86_64 \
+  && cmake --install build/linux-x86_64 --prefix build/linux-x86_64/dist
+cd .. && ECU_NATIVE_APPS_DIR=$PWD/native_apps/build/linux-x86_64/dist \
+  ECU_BIND_HOST=127.0.0.1 ECU_ADVERTISED_HOST=127.0.0.1 \
+  python3 -m ecu.main                     # terminal 1
+cd system_tests && ECU_HOST=127.0.0.1 ECU_REQUIRE_NATIVE_APPS=1 pytest -v
+```
+
+Subsets: `pytest -m diagnostics`, `pytest -m platform`, `pytest -m native`,
 `pytest -m someip`, or a single test
 `pytest tests/test_platform.py::test_ecu_booted_to_running -v`.
 Markers are declared in `pytest.ini` and enforced with
@@ -163,14 +198,20 @@ requests, and manual dispatch, on `ubuntu-latest`:
 
 1. **Lint & compile check** — `python -m compileall ecu
    system_tests` and JSON validation of the ECU config.
-2. **System tests** (needs job 1) — build the ECU image, start it
+2. **Native apps build (matrix)** — compile `native_apps/` for
+   `linux-x86_64` (plus a 1 s `cpu_burnout` smoke run) and
+   cross-compile `linux-arm64` (ELF architecture verified with
+   `file`). QNX is not built in CI (SDP is licence-gated).
+3. **System tests** (needs jobs 1+2) — build the ECU image with
+   `INCLUDE_NATIVE_TEST_APPS=1`, start it
    with docker compose at `172.28.0.10`, poll TCP 13400 for up to
    60 s (dumping ECU logs and failing if it never opens), install
-   pytest, run the suite with `ECU_HOST=172.28.0.10` and JUnit XML
+   pytest, run the suite with `ECU_HOST=172.28.0.10`,
+   `ECU_REQUIRE_NATIVE_APPS=1` and JUnit XML
    output.
-3. **Artifacts** — `system-test-results` containing
+4. **Artifacts** — `system-test-results` containing
    `test-report.xml`, `pytest-output.txt`, `ecu-logs.txt` (uploaded
    even on failure).
-4. **Teardown** — `docker compose down -v` always runs.
+5. **Teardown** — `docker compose down -v` always runs.
 
 Flow diagram: [flow-diagrams.md](flow-diagrams.md#7-github-actions-ci-flow).

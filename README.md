@@ -35,6 +35,8 @@ against it.
 | `ecu/diagnostic_manager/` | DoIP entity (ISO 13400-2:2019): identification, routing activation, alive check, UDS diagnostics |
 | `ecu/dlt_manager/` | DLT-style logging: contexts, levels, ring buffer |
 | `ecu/health_manager/` | Heartbeat watchdog supervision |
+| `ecu/native_app_manager/` | Supervises on-target native test payloads (manifest/target checks, caps, subprocess lifecycle) |
+| `native_apps/` | Native (C) test payloads executed on the ECU, e.g. `cpu_burnout`; CMake presets per target (linux-x86_64/arm64, qnx-arm64) |
 | `ecu/persistency/` | Key-value storage surviving restarts |
 | `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
 | `ecu/main.py` | Boot: state → execution manager → offer services → Running |
@@ -85,7 +87,9 @@ ECU_HOST=127.0.0.1 pytest -v  # against a local ECU process
 The fixtures wait until the ECU reports state `Running`, then exercise
 service discovery, SOME/IP method calls and events, UDS sessions /
 security access / negative responses, DLT log retrieval, and
-execution-manager restart behaviour. See `system_tests/README.md`.
+execution-manager restart behaviour, and on-target native apps
+(`cpu_burnout` triggered over diagnostics). See
+`system_tests/README.md`.
 
 ### 3. CI (GitHub Actions)
 
@@ -93,12 +97,15 @@ Every push / PR (or manual *Run workflow*) executes
 `.github/workflows/system-tests.yml`:
 
 1. Compile-check all Python sources.
-2. Build the ECU Docker image.
-3. Start it with docker compose at `172.28.0.10`, wait for the
+2. Build native apps matrix (linux-x86_64 compile + smoke run,
+   linux-arm64 cross-compile + ELF check).
+3. Build the ECU Docker image (native payloads included).
+4. Start it with docker compose at `172.28.0.10`, wait for the
    diagnostics port.
-4. Run `pytest` from `system_tests/` against the ECU IP.
-5. Upload the JUnit report, pytest output and ECU logs as artifacts.
-6. Always tear the ECU down.
+5. Run `pytest` from `system_tests/` against the ECU IP
+   (`ECU_REQUIRE_NATIVE_APPS=1`).
+6. Upload the JUnit report, pytest output and ECU logs as artifacts.
+7. Always tear the ECU down.
 
 ## VehicleService (SOME/IP `0x1234`, instance `0x0001`)
 
@@ -116,9 +123,11 @@ notifies eventgroup-1 subscribers.
 
 Sessions (default/extended/programming), ECUReset, ReadDataByIdentifier
 (VIN `0xF190`, SW version `0xF189`, ECU state `0xF100`, application
-list `0xF101`, DLT logs `0xF102`, health `0xF103`), SecurityAccess
-seed/key, TesterPresent, and RoutineControl `0xFF01` to restart an
-application by name (extended session + security unlock). Negative
+list `0xF101`, DLT logs `0xF102`, health `0xF103`, native apps
+`0xF104`), SecurityAccess seed/key, TesterPresent, RoutineControl
+`0xFF01` to restart an application by name and `0xFF10` to
+start/stop on-target native test apps (both extended session +
+security unlock, parameter caps enforced server-side). Negative
 responses carry standard NRCs.
 
 ## Extending
@@ -130,6 +139,9 @@ responses carry standard NRCs.
   in `ecu/main.py`, add it to the `services` list in the config.
 - **New system test:** drop a `test_*.py` in `system_tests/tests/` and
   use the `diag` / `someip` / `sd` fixtures.
+- **New native test app:** add `native_apps/<app>/` (C source,
+  CMakeLists, manifest with safety caps) — see
+  [`native_apps/README.md`](native_apps/README.md).
 
 ## Documentation
 

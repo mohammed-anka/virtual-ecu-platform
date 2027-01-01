@@ -9,6 +9,7 @@ EXPECTED_APPS = {
     "persistency",
     "state_manager",
     "health_manager",
+    "native_app_manager",
     "someip_sd",
     "someip_application",
     "diagnostic_manager",
