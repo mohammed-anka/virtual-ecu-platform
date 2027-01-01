@@ -5,7 +5,9 @@ same image runs on the fixed ECU ethernet address in Docker and on
 localhost ports during development / CI smoke runs:
 
     ECU_BIND_HOST, ECU_ADVERTISED_HOST, ECU_DIAG_PORT,
-    ECU_SOMEIP_PORT, ECU_SD_PORT, ECU_PERSISTENCY_PATH, ECU_CONFIG
+    ECU_SOMEIP_PORT, ECU_SD_PORT, ECU_PERSISTENCY_PATH, ECU_CONFIG,
+    ECU_LOGICAL_ADDRESS, ECU_EID, ECU_GID,
+    ECU_DOIP_ANNOUNCEMENT_TARGET, ECU_DOIP_ANNOUNCEMENT_ENABLED
 """
 
 from __future__ import annotations
@@ -34,6 +36,23 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
     ):
         if os.environ.get(env):
             net[key] = int(os.environ[env])
+    diag = config.setdefault("diagnostics", {})
+    if os.environ.get("ECU_LOGICAL_ADDRESS"):
+        diag["logical_address"] = int(
+            os.environ["ECU_LOGICAL_ADDRESS"], 0
+        )
+    if os.environ.get("ECU_EID"):
+        diag["eid"] = os.environ["ECU_EID"]
+    if os.environ.get("ECU_GID"):
+        diag["gid"] = os.environ["ECU_GID"]
+    if os.environ.get("ECU_DOIP_ANNOUNCEMENT_TARGET"):
+        diag["announcement_target"] = os.environ[
+            "ECU_DOIP_ANNOUNCEMENT_TARGET"
+        ]
+    if os.environ.get("ECU_DOIP_ANNOUNCEMENT_ENABLED"):
+        diag["announcement_enabled"] = os.environ[
+            "ECU_DOIP_ANNOUNCEMENT_ENABLED"
+        ].lower() not in ("0", "false", "no")
     if os.environ.get("ECU_PERSISTENCY_PATH"):
         config.setdefault("persistency", {})["path"] = os.environ[
             "ECU_PERSISTENCY_PATH"

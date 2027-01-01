@@ -1,11 +1,38 @@
 """Diagnostic Manager: UDS (ISO 14229) over DoIP (ISO 13400-2:2019).
 
-Transport: TCP port 13400 (the DoIP port). Each frame is an 8-byte DoIP
-header — protocol version 0x03 (ISO 13400-2:2019), inverse 0xFC,
- payload type 0x8001
-(diagnostic message), payload length — followed by the UDS payload.
+DoIP entity on port 13400, UDP + TCP, protocol version 0x03
+(ISO 13400-2:2019; 0x01 = 2010, 0x02 = 2012), inverse byte 0xFC.
+Vehicle identification requests may also use version 0xFF, as the
+standard allows for testers that do not know the entity version yet.
 
-Supported services:
+Implemented payload types:
+
+    0x0000  generic DoIP header NACK
+    0x0001  vehicle identification request            (UDP)
+    0x0002  vehicle identification request with EID   (UDP)
+    0x0003  vehicle identification request with VIN   (UDP)
+    0x0004  vehicle announcement / identification response (UDP,
+            also sent unsolicited on startup, best effort)
+    0x0005  routing activation request                (TCP)
+    0x0006  routing activation response               (TCP)
+    0x0007  alive check request                       (TCP)
+    0x0008  alive check response                      (TCP)
+    0x4001  DoIP entity status request                (UDP + TCP)
+    0x4002  DoIP entity status response
+    0x4003  diagnostic power mode information request (UDP + TCP)
+    0x4004  diagnostic power mode information response
+    0x8001  diagnostic message: source addr + target addr + UDS (TCP)
+    0x8002  diagnostic message positive ACK (sent before the UDS
+            response on the same connection)
+    0x8003  diagnostic message negative ACK
+
+Diagnostic messages are only accepted after successful routing
+activation on that TCP connection, addressed from the activated
+tester logical address to this ECU's logical address. Logical
+addresses, EID/GID and announcement settings come from the
+``diagnostics`` config section (see docs/protocols.md).
+
+UDS services (ISO 14229 subset, unchanged):
 
     0x10 DiagnosticSessionControl   0x01 default / 0x02 programming /
                                     0x03 extended
@@ -28,10 +55,65 @@ import socket
 import struct
 import threading
 
+from ecu.udp import send_datagram
+
 DOIP_HEADER = struct.Struct(">BBHI")
 # ISO 13400-2:2019 is DoIP protocol version 0x03 (0x01 = 2010, 0x02 = 2012).
 DOIP_PROTOCOL_VERSION = 0x03
-DOIP_PAYLOAD_DIAGNOSTIC = 0x8001
+# Testers may send vehicle identification requests with version 0xFF.
+DOIP_VERSION_IDENTIFICATION = 0xFF
+
+PT_GENERIC_NACK = 0x0000
+PT_VEHICLE_ID_REQUEST = 0x0001
+PT_VEHICLE_ID_REQUEST_EID = 0x0002
+PT_VEHICLE_ID_REQUEST_VIN = 0x0003
+PT_VEHICLE_ANNOUNCEMENT = 0x0004
+PT_ROUTING_ACTIVATION_REQUEST = 0x0005
+PT_ROUTING_ACTIVATION_RESPONSE = 0x0006
+PT_ALIVE_CHECK_REQUEST = 0x0007
+PT_ALIVE_CHECK_RESPONSE = 0x0008
+PT_ENTITY_STATUS_REQUEST = 0x4001
+PT_ENTITY_STATUS_RESPONSE = 0x4002
+PT_POWER_MODE_REQUEST = 0x4003
+PT_POWER_MODE_RESPONSE = 0x4004
+PT_DIAGNOSTIC_MESSAGE = 0x8001
+PT_DIAGNOSTIC_ACK = 0x8002
+PT_DIAGNOSTIC_NACK = 0x8003
+# Backwards-compatible alias (pre-2019-full-DoIP name).
+DOIP_PAYLOAD_DIAGNOSTIC = PT_DIAGNOSTIC_MESSAGE
+
+# Generic DoIP header NACK codes (ISO 13400-2 Table 14).
+GENERIC_NACK_INCORRECT_PATTERN = 0x00
+GENERIC_NACK_UNKNOWN_PAYLOAD_TYPE = 0x01
+GENERIC_NACK_MESSAGE_TOO_LARGE = 0x02
+GENERIC_NACK_OUT_OF_MEMORY = 0x03
+GENERIC_NACK_INVALID_PAYLOAD_LENGTH = 0x04
+
+# Routing activation response codes (ISO 13400-2 Table 21).
+ROUTING_UNKNOWN_SOURCE_ADDRESS = 0x00
+ROUTING_ALL_SOCKETS_IN_USE = 0x01
+ROUTING_SOURCE_ADDRESS_DIFFERENT = 0x02
+ROUTING_ALREADY_REGISTERED = 0x03
+ROUTING_MISSING_AUTHENTICATION = 0x04
+ROUTING_REJECTED_CONFIRMATION = 0x05
+ROUTING_UNSUPPORTED_ACTIVATION_TYPE = 0x06
+ROUTING_SUCCESS = 0x10
+# Activation types: 0x00 default, 0x01 WWH-OBD. OEM types (0xE0-0xFE)
+# need authentication we do not implement -> 0x06.
+SUPPORTED_ACTIVATION_TYPES = (0x00, 0x01)
+
+# Diagnostic message ACK/NACK codes (ISO 13400-2 Tables 24/26).
+DIAG_ACK_CODE = 0x00
+DIAG_NACK_INVALID_SOURCE_ADDRESS = 0x02
+DIAG_NACK_UNKNOWN_TARGET_ADDRESS = 0x03
+DIAG_NACK_MESSAGE_TOO_LARGE = 0x04
+
+DEFAULT_ECU_LOGICAL_ADDRESS = 0x0001
+DEFAULT_TESTER_LOGICAL_ADDRESS = 0x0E80
+DEFAULT_EID = "02:00:00:00:00:01"
+DEFAULT_GID = "02:00:00:00:00:01"
+MAX_TCP_SOCKETS = 8
+MAX_DOIP_PAYLOAD = 8192  # advertised as entity max data size
 
 SID_SESSION_CONTROL = 0x10
 SID_ECU_RESET = 0x11
@@ -75,21 +157,39 @@ def compute_security_key(seed: int) -> int:
     return ((value << 3) | (value >> 29)) & 0xFFFFFFFF
 
 
-def encode_doip_frame(uds_payload: bytes) -> bytes:
+def encode_doip_frame(payload_type: int, payload: bytes = b"") -> bytes:
     header = DOIP_HEADER.pack(
         DOIP_PROTOCOL_VERSION,
         0xFF - DOIP_PROTOCOL_VERSION,
-        DOIP_PAYLOAD_DIAGNOSTIC,
-        len(uds_payload),
+        payload_type,
+        len(payload),
     )
-    return header + uds_payload
+    return header + payload
+
+
+def _parse_hex_bytes(value, default: str) -> bytes:
+    """Parse '02:00:..' / '0200..' / bytes into exactly 6 bytes."""
+    if isinstance(value, (bytes, bytearray)) and len(value) == 6:
+        return bytes(value)
+    text = str(value or default).replace(":", "").replace("-", "")
+    try:
+        raw = bytes.fromhex(text)
+    except ValueError:
+        raw = bytes.fromhex(default.replace(":", ""))
+    return (raw + b"\x00" * 6)[:6]
 
 
 class _TesterSession:
+    """Per-TCP-connection DoIP + UDS state."""
+
     def __init__(self) -> None:
         self.session = SESSION_DEFAULT
         self.security_unlocked = False
         self.pending_seed: int | None = None
+        # DoIP routing activation state for this connection.
+        self.routing_activated = False
+        self.tester_address: int | None = None
+        self.activation_type: int | None = None
 
 
 class DiagnosticManager:
@@ -102,6 +202,7 @@ class DiagnosticManager:
         execution_manager=None,
         dlt=None,
         health_manager=None,
+        doip_config: dict | None = None,
     ) -> None:
         self._bind_host = bind_host
         self._port = port
@@ -110,10 +211,34 @@ class DiagnosticManager:
         self._execution_manager = execution_manager
         self._dlt = dlt
         self._health = health_manager
+        cfg = doip_config or {}
+        self.logical_address = int(
+            cfg.get("logical_address", DEFAULT_ECU_LOGICAL_ADDRESS)
+        ) & 0xFFFF
+        self.default_tester_address = int(
+            cfg.get(
+                "default_tester_logical_address",
+                DEFAULT_TESTER_LOGICAL_ADDRESS,
+            )
+        ) & 0xFFFF
+        self.eid = _parse_hex_bytes(cfg.get("eid"), DEFAULT_EID)
+        self.gid = _parse_hex_bytes(cfg.get("gid"), DEFAULT_GID)
+        self._announcement_enabled = bool(
+            cfg.get("announcement_enabled", True)
+        )
+        self._announcement_target = str(
+            cfg.get("announcement_target", "255.255.255.255")
+        )
+        self._announcement_port = int(
+            cfg.get("announcement_port", port)
+        )
         self._socket: socket.socket | None = None
+        self._udp_socket: socket.socket | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._udp_thread: threading.Thread | None = None
         self._clients: list[socket.socket] = []
+        self._clients_lock = threading.Lock()
 
     # Wired after construction (Execution Manager owns this app, so the
     # reference cannot exist before registration).
@@ -125,17 +250,33 @@ class DiagnosticManager:
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._socket.bind((self._bind_host, self._port))
-        self._socket.listen(8)
+        self._socket.listen(MAX_TCP_SOCKETS)
         self._socket.settimeout(0.2)
         self._thread = threading.Thread(
             target=self._accept_loop, name="diagnostics", daemon=True
         )
         self._thread.start()
-        self._log(f"diagnostics listening on tcp/{self._port}")
+        self._bind_udp_socket()
+        self._udp_thread = threading.Thread(
+            target=self._udp_loop, name="diagnostics-udp", daemon=True
+        )
+        self._udp_thread.start()
+        self._log(
+            f"DoIP entity 0x{self.logical_address:04X} listening on "
+            f"tcp+udp/{self._port} (ISO 13400-2:2019)"
+        )
+        if self._announcement_enabled:
+            threading.Thread(
+                target=self._announce_on_startup,
+                name="doip-announce",
+                daemon=True,
+            ).start()
 
     def stop(self) -> None:
         self._stop_event.set()
-        for client in list(self._clients):
+        with self._clients_lock:
+            clients = list(self._clients)
+        for client in clients:
             try:
                 client.close()
             except OSError:
@@ -143,11 +284,213 @@ class DiagnosticManager:
         if self._socket:
             self._socket.close()
             self._socket = None
-        if self._thread:
-            self._thread.join(timeout=2)
-            self._thread = None
+        if self._udp_socket:
+            self._udp_socket.close()
+            self._udp_socket = None
+        for thread in (self._thread, self._udp_thread):
+            if thread:
+                thread.join(timeout=2)
+        self._thread = None
+        self._udp_thread = None
 
-    # -- networking ---------------------------------------------------------
+    # -- payload builders ---------------------------------------------------
+    def vehicle_announcement_payload(self) -> bytes:
+        vin = self._identity.get("vin", "").encode("ascii", "replace")
+        vin = (vin + b"\x00" * 17)[:17]
+        return (
+            vin
+            + struct.pack(">H", self.logical_address)
+            + self.eid
+            + self.gid
+            + bytes([0x00])  # further action required: none
+            + bytes([0x00])  # VIN/GID sync status: synchronized
+        )
+
+    def _generic_nack(self, code: int) -> bytes:
+        return encode_doip_frame(PT_GENERIC_NACK, bytes([code]))
+
+    def _diag_ack(self, tester_address: int) -> bytes:
+        return encode_doip_frame(
+            PT_DIAGNOSTIC_ACK,
+            struct.pack(
+                ">HHB", self.logical_address, tester_address, DIAG_ACK_CODE
+            ),
+        )
+
+    def _diag_nack(self, tester_address: int, code: int) -> bytes:
+        return encode_doip_frame(
+            PT_DIAGNOSTIC_NACK,
+            struct.pack(
+                ">HHB", self.logical_address, tester_address, code
+            ),
+        )
+
+    def _entity_status_payload(self) -> bytes:
+        with self._clients_lock:
+            open_sockets = len(self._clients)
+        return struct.pack(
+            ">BBBI",
+            0x01,  # node type: DoIP node (not a gateway)
+            MAX_TCP_SOCKETS,
+            min(open_sockets, 255),
+            MAX_DOIP_PAYLOAD,
+        )
+
+    # -- UDP: vehicle identification, entity status, power mode -------------
+    def _bind_udp_socket(self) -> None:
+        # Close the old socket first: with two sockets bound to the
+        # same UDP port the kernel may deliver datagrams to the dying
+        # one. The gap is sub-millisecond; UDP clients retry.
+        old, self._udp_socket = self._udp_socket, None
+        if old is not None:
+            old.close()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind((self._bind_host, self._port))
+        sock.settimeout(0.2)
+        self._udp_socket = sock
+
+    def _udp_send(self, data: bytes, address) -> None:
+        sock = self._udp_socket
+        if sock is None:
+            return
+        try:
+            used_fallback = send_datagram(sock, data, address)
+        except OSError as exc:
+            self._log(f"DoIP UDP send to {address} failed: {exc}")
+            used_fallback = True  # socket may be left connected
+        if used_fallback and not self._stop_event.is_set():
+            # Sandbox connected-UDP fallback: rebind so later datagrams
+            # are still delivered (same pattern as SOME/IP-SD).
+            try:
+                self._bind_udp_socket()
+            except OSError as exc:
+                self._log(f"DoIP UDP rebind failed: {exc}")
+
+    def _announce_on_startup(self) -> None:
+        """Unsolicited vehicle announcement, best effort (x3, 500 ms)."""
+        frame = encode_doip_frame(
+            PT_VEHICLE_ANNOUNCEMENT, self.vehicle_announcement_payload()
+        )
+        target = (self._announcement_target, self._announcement_port)
+        for attempt in range(3):
+            if self._stop_event.is_set():
+                return
+            # Throwaway socket: never disturb the listening socket,
+            # broadcast/multicast may be unavailable in sandboxes.
+            try:
+                with socket.socket(
+                    socket.AF_INET, socket.SOCK_DGRAM
+                ) as sock:
+                    sock.setsockopt(
+                        socket.SOL_SOCKET, socket.SO_BROADCAST, 1
+                    )
+                    sock.sendto(frame, target)
+            except OSError as exc:
+                self._log(f"vehicle announcement skipped: {exc}")
+                return
+            if attempt < 2:
+                self._stop_event.wait(0.5)
+        self._log(f"vehicle announcement sent to {target[0]}:{target[1]}")
+
+    def _udp_loop(self) -> None:
+        while not self._stop_event.is_set():
+            sock = self._udp_socket
+            if sock is None:
+                if self._stop_event.wait(0.05):
+                    break
+                continue  # mid-rebind
+            try:
+                data, address = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._stop_event.is_set():
+                    break
+                continue  # socket rebound after a fallback send
+            response = self._handle_udp_datagram(data)
+            if response is not None:
+                self._udp_send(response, address)
+
+    def _handle_udp_datagram(self, data: bytes) -> bytes | None:
+        if len(data) < DOIP_HEADER.size:
+            return None  # too short to even NACK meaningfully
+        version, inverse, payload_type, length = DOIP_HEADER.unpack_from(data)
+        payload = data[DOIP_HEADER.size :]
+        identification = payload_type in (
+            PT_VEHICLE_ID_REQUEST,
+            PT_VEHICLE_ID_REQUEST_EID,
+            PT_VEHICLE_ID_REQUEST_VIN,
+        )
+        version_ok = (
+            version == DOIP_PROTOCOL_VERSION
+            and inverse == 0xFF - DOIP_PROTOCOL_VERSION
+        ) or (
+            identification
+            and version == DOIP_VERSION_IDENTIFICATION
+            and inverse == 0x00
+        )
+        if not version_ok:
+            return self._generic_nack(GENERIC_NACK_INCORRECT_PATTERN)
+        if length > MAX_DOIP_PAYLOAD:
+            return self._generic_nack(GENERIC_NACK_MESSAGE_TOO_LARGE)
+        if len(payload) < length:
+            return self._generic_nack(
+                GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+            )
+        payload = payload[:length]
+
+        if payload_type == PT_VEHICLE_ID_REQUEST:
+            if length != 0:
+                return self._generic_nack(
+                    GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                )
+            return encode_doip_frame(
+                PT_VEHICLE_ANNOUNCEMENT,
+                self.vehicle_announcement_payload(),
+            )
+        if payload_type == PT_VEHICLE_ID_REQUEST_EID:
+            if length != 6:
+                return self._generic_nack(
+                    GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                )
+            if payload != self.eid:
+                return None  # not us: stay silent, per standard
+            return encode_doip_frame(
+                PT_VEHICLE_ANNOUNCEMENT,
+                self.vehicle_announcement_payload(),
+            )
+        if payload_type == PT_VEHICLE_ID_REQUEST_VIN:
+            if length != 17:
+                return self._generic_nack(
+                    GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                )
+            vin = self._identity.get("vin", "").encode("ascii", "replace")
+            if payload != (vin + b"\x00" * 17)[:17]:
+                return None  # not us: stay silent, per standard
+            return encode_doip_frame(
+                PT_VEHICLE_ANNOUNCEMENT,
+                self.vehicle_announcement_payload(),
+            )
+        if payload_type == PT_ENTITY_STATUS_REQUEST:
+            if length != 0:
+                return self._generic_nack(
+                    GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                )
+            return encode_doip_frame(
+                PT_ENTITY_STATUS_RESPONSE, self._entity_status_payload()
+            )
+        if payload_type == PT_POWER_MODE_REQUEST:
+            if length != 0:
+                return self._generic_nack(
+                    GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                )
+            # 0x01 = ready for diagnostics.
+            return encode_doip_frame(PT_POWER_MODE_RESPONSE, bytes([0x01]))
+        return self._generic_nack(GENERIC_NACK_UNKNOWN_PAYLOAD_TYPE)
+
+    # -- TCP: routing activation, alive check, diagnostic messages ----------
     def _accept_loop(self) -> None:
         assert self._socket is not None
         while not self._stop_event.is_set():
@@ -157,7 +500,8 @@ class DiagnosticManager:
                 continue
             except OSError:
                 break
-            self._clients.append(client)
+            with self._clients_lock:
+                self._clients.append(client)
             self._log(f"tester connected from {address[0]}:{address[1]}")
             threading.Thread(
                 target=self._client_loop,
@@ -183,18 +527,27 @@ class DiagnosticManager:
                     if (
                         version != DOIP_PROTOCOL_VERSION
                         or inverse != 0xFF - DOIP_PROTOCOL_VERSION
-                        or payload_type != DOIP_PAYLOAD_DIAGNOSTIC
                     ):
+                        # Incorrect pattern format: close without a
+                        # diagnostic answer (ISO 13400-2 header check).
+                        return
+                    if length > MAX_DOIP_PAYLOAD:
+                        client.sendall(
+                            self._generic_nack(
+                                GENERIC_NACK_MESSAGE_TOO_LARGE
+                            )
+                        )
                         return
                     if len(buffer) < DOIP_HEADER.size + length:
                         break
-                    uds = buffer[
+                    payload = buffer[
                         DOIP_HEADER.size : DOIP_HEADER.size + length
                     ]
                     buffer = buffer[DOIP_HEADER.size + length :]
-                    response = self.handle_uds(session, uds)
-                    if response is not None:
-                        client.sendall(encode_doip_frame(response))
+                    for frame in self._handle_tcp_message(
+                        session, payload_type, payload
+                    ):
+                        client.sendall(frame)
         except OSError:
             pass
         finally:
@@ -202,8 +555,143 @@ class DiagnosticManager:
                 client.close()
             except OSError:
                 pass
-            if client in self._clients:
-                self._clients.remove(client)
+            with self._clients_lock:
+                if client in self._clients:
+                    self._clients.remove(client)
+
+    def _handle_tcp_message(
+        self, session: _TesterSession, payload_type: int, payload: bytes
+    ) -> list[bytes]:
+        if payload_type == PT_ROUTING_ACTIVATION_REQUEST:
+            return [self._routing_activation(session, payload)]
+        if payload_type == PT_ALIVE_CHECK_REQUEST:
+            if len(payload) != 0:
+                return [
+                    self._generic_nack(
+                        GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                    )
+                ]
+            # Before routing activation there is no tester address to
+            # report yet: answer 0x0000 (documented behaviour).
+            address = session.tester_address or 0x0000
+            return [
+                encode_doip_frame(
+                    PT_ALIVE_CHECK_RESPONSE, struct.pack(">H", address)
+                )
+            ]
+        if payload_type == PT_DIAGNOSTIC_MESSAGE:
+            return self._diagnostic_message(session, payload)
+        if payload_type == PT_ENTITY_STATUS_REQUEST:
+            if len(payload) != 0:
+                return [
+                    self._generic_nack(
+                        GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                    )
+                ]
+            return [
+                encode_doip_frame(
+                    PT_ENTITY_STATUS_RESPONSE,
+                    self._entity_status_payload(),
+                )
+            ]
+        if payload_type == PT_POWER_MODE_REQUEST:
+            if len(payload) != 0:
+                return [
+                    self._generic_nack(
+                        GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+                    )
+                ]
+            return [
+                encode_doip_frame(PT_POWER_MODE_RESPONSE, bytes([0x01]))
+            ]
+        return [self._generic_nack(GENERIC_NACK_UNKNOWN_PAYLOAD_TYPE)]
+
+    def _routing_activation(
+        self, session: _TesterSession, payload: bytes
+    ) -> bytes:
+        # Source address (2) + activation type (1) + reserved (4)
+        # [+ OEM-specific (4), tolerated and ignored].
+        if len(payload) not in (7, 11):
+            return self._generic_nack(
+                GENERIC_NACK_INVALID_PAYLOAD_LENGTH
+            )
+        tester_address = struct.unpack_from(">H", payload, 0)[0]
+        activation_type = payload[2]
+        if tester_address in (0x0000, 0xFFFF, self.logical_address):
+            code = ROUTING_UNKNOWN_SOURCE_ADDRESS
+        elif activation_type not in SUPPORTED_ACTIVATION_TYPES:
+            code = ROUTING_UNSUPPORTED_ACTIVATION_TYPE
+        elif (
+            session.routing_activated
+            and session.tester_address != tester_address
+        ):
+            code = ROUTING_ALREADY_REGISTERED
+        else:
+            code = ROUTING_SUCCESS
+            session.routing_activated = True
+            session.tester_address = tester_address
+            session.activation_type = activation_type
+            self._log(
+                f"routing activated for tester "
+                f"0x{tester_address:04X} (type 0x{activation_type:02X})"
+            )
+        return encode_doip_frame(
+            PT_ROUTING_ACTIVATION_RESPONSE,
+            struct.pack(
+                ">HHB",
+                tester_address,
+                self.logical_address,
+                code,
+            )
+            + b"\x00" * 4,  # reserved (+ no OEM-specific field)
+        )
+
+    def _diagnostic_message(
+        self, session: _TesterSession, payload: bytes
+    ) -> list[bytes]:
+        if len(payload) < 4:
+            return [
+                self._generic_nack(GENERIC_NACK_INVALID_PAYLOAD_LENGTH)
+            ]
+        source, target = struct.unpack_from(">HH", payload, 0)
+        uds = payload[4:]
+        if not session.routing_activated:
+            return [
+                self._diag_nack(
+                    source, DIAG_NACK_INVALID_SOURCE_ADDRESS
+                )
+            ]
+        if source != session.tester_address:
+            return [
+                self._diag_nack(
+                    source, DIAG_NACK_INVALID_SOURCE_ADDRESS
+                )
+            ]
+        if target != self.logical_address:
+            return [
+                self._diag_nack(
+                    source, DIAG_NACK_UNKNOWN_TARGET_ADDRESS
+                )
+            ]
+        if len(uds) > MAX_DOIP_PAYLOAD - 4:
+            return [
+                self._diag_nack(source, DIAG_NACK_MESSAGE_TOO_LARGE)
+            ]
+        # Positive ACK first, then the UDS response (if any) as a
+        # diagnostic message with addresses swapped.
+        frames = [self._diag_ack(source)]
+        response = self.handle_uds(session, uds)
+        if response is not None:
+            frames.append(
+                encode_doip_frame(
+                    PT_DIAGNOSTIC_MESSAGE,
+                    struct.pack(
+                        ">HH", self.logical_address, source
+                    )
+                    + response,
+                )
+            )
+        return frames
 
     # -- UDS services ---------------------------------------------------------
     def handle_uds(

@@ -34,7 +34,7 @@ docker compose -f image/docker-compose.yml logs -f ecu
 
 You should see DLT-style boot logs ending with
 `ECU running, ready for testers`. The ECU is now at
-**172.28.0.10** (diagnostics TCP 13400, SOME/IP UDP 30501,
+**172.28.0.10** (diagnostics TCP+UDP 13400, SOME/IP UDP 30501,
 SOME/IP-SD UDP 30490); the same ports are also published on your
 host. Stop it with `./image/run_ecu.sh --down`
 (persistency volume is kept; add `-v` to the compose down command to
@@ -59,7 +59,7 @@ pytest -v                      # Docker ECU: ECU_HOST defaults to 172.28.0.10
 ECU_HOST=127.0.0.1 pytest -v   # local ECU process
 ```
 
-The suite (29 tests) waits for the ECU to report `Running`, then
+The suite (42 tests) waits for the ECU to report `Running`, then
 exercises discovery, SOME/IP calls/events, UDS diagnostics/security,
 DLT/health, and app restart. Subsets: `pytest -m diagnostics` etc.
 See [testing.md](testing.md).
@@ -94,8 +94,8 @@ someip.set_cruise_target_kmh(0.0)
 ```
 
 Or with raw tools: `nc 172.28.0.10 13400` accepts a TCP connection
-(the payload must be DoIP-framed UDS — see
-[protocols.md](protocols.md#uds-diagnostics) for bytes), and the
+(first send a DoIP routing activation request, then diagnostic
+messages — see [protocols.md](protocols.md) for bytes), and the
 container healthcheck is simply a TCP connect to port 13400.
 
 ## 5. Configuration knobs

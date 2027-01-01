@@ -20,7 +20,8 @@ services:
       vehicle-ethernet:
         ipv4_address: 172.28.0.10
     ports:
-      - "13400:13400/tcp"   # UDS diagnostics (DoIP)
+      - "13400:13400/tcp"   # DoIP diagnostics (ISO 13400-2:2019)
+      - "13400:13400/udp"   # DoIP vehicle identification / entity status
       - "30501:30501/udp"   # SOME/IP VehicleService
       - "30490:30490/udp"   # SOME/IP-SD
     volumes:

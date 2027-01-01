@@ -22,11 +22,11 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/state_manager/` | ECU state machine Off/Startup/Running/Update/Shutdown |
 | `ecu/someip/` | VehicleService `0x1234` (UDP 30501) + vehicle simulation |
 | `ecu/someip_sd/` | Service discovery (UDP 30490), TTL registry |
-| `ecu/diagnostic_manager/` | UDS over DoIP ISO 13400-2:2019, version 0x03 (TCP 13400) |
+| `ecu/diagnostic_manager/` | DoIP entity ISO 13400-2:2019 v0x03 (TCP+UDP 13400): identification, routing activation, alive check, ACK/NACK, UDS |
 | `ecu/dlt_manager/`, `ecu/health_manager/`, `ecu/persistency/` | Logging ring buffer; heartbeat watchdog; JSON KV store |
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
-| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 29 tests |
+| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 42 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | CI: compile check → build image → boot ECU → pytest → artifacts |
 
@@ -49,7 +49,8 @@ touched stateful behaviour (tests must be repeatable).
 
 ## Key invariants — do not break
 
-1. **Fixed addressing:** ECU `172.28.0.10`, diagnostics TCP `13400`,
+1. **Fixed addressing:** ECU `172.28.0.10`, diagnostics TCP+UDP `13400`
+   (DoIP logical addresses: ECU `0x0001`, tester default `0x0E80`),
    SOME/IP UDP `30501`, SOME/IP-SD UDP `30490`, VehicleService
    `0x1234` instance `0x0001`. CI, compose, config defaults, test
    defaults and docs all assume these. Change them only everywhere,
@@ -82,7 +83,8 @@ touched stateful behaviour (tests must be repeatable).
 - ECU states → `ecu/state_manager/`; DID `0xF100`
 - Methods/events, return codes → `ecu/someip/someip.py`
 - Offer/find/subscribe, TTL → `ecu/someip_sd/someip_sd.py`
-- SIDs, DIDs, NRCs, seed/key → `ecu/diagnostic_manager/diagnostic_manager.py`
+- DoIP payload types, ACK/NACK codes, SIDs, DIDs, NRCs, seed/key →
+  `ecu/diagnostic_manager/diagnostic_manager.py`
 - Log contexts/levels → `ecu/dlt_manager/`; retrieval DID `0xF102`
 - Heartbeats → `ecu/health_manager/`; DID `0xF103`
 - Persisted keys (`cruise_target_kmh`, `odometer_km`) →
@@ -96,7 +98,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "29" wherever it appears: README, docs).
+  (and the count "42" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,

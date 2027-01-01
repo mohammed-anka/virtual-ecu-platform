@@ -5,21 +5,54 @@ import struct
 
 import pytest
 
-from clients.diagnostic_client import NegativeResponse
+from clients.diagnostic_client import (
+    DiagnosticClient,
+    DoIpGenericNack,
+    DoIpNack,
+    NegativeResponse,
+    decode_frame,
+    discover_vehicle,
+    encode_frame,
+    parse_vehicle_announcement,
+    udp_request,
+)
 
 pytestmark = pytest.mark.diagnostics
 
 
 def test_doip_protocol_version_is_iso_13400_2019(ecu_host, diag_port):
-    """ISO 13400-2:2019 = DoIP protocol version 0x03, inverse 0xFC."""
+    """ISO 13400-2:2019 = DoIP protocol version 0x03, inverse 0xFC.
+
+    Full flow at the raw-frame level: routing activation, then a
+    diagnostic message answered with ACK + UDS response, every frame
+    carrying version 0x03.
+    """
     header = struct.Struct(">BBHI")
-    payload = bytes([0x3E, 0x00])  # TesterPresent
     with socket.create_connection((ecu_host, diag_port), timeout=5) as sock:
-        sock.sendall(header.pack(0x03, 0xFC, 0x8001, len(payload)) + payload)
+        # Routing activation: tester 0x0E80, type 0x00, reserved.
+        payload = struct.pack(">HB", 0x0E80, 0x00) + b"\x00" * 4
+        sock.sendall(header.pack(0x03, 0xFC, 0x0005, len(payload)) + payload)
         raw = sock.recv(64)
+        version, inverse, payload_type, length = header.unpack(raw[:8])
+        assert (version, inverse, payload_type) == (0x03, 0xFC, 0x0006)
+        tester, ecu, code = struct.unpack_from(">HHB", raw, 8)
+        assert (tester, ecu, code) == (0x0E80, 0x0001, 0x10)
+        # Diagnostic message: source + target + TesterPresent.
+        payload = struct.pack(">HH", 0x0E80, 0x0001) + bytes([0x3E, 0x00])
+        sock.sendall(header.pack(0x03, 0xFC, 0x8001, len(payload)) + payload)
+        raw = b""
+        while len(raw) < 8 + 5 + 8 + 6:  # ACK frame + response frame
+            chunk = sock.recv(64)
+            assert chunk, "ECU closed connection"
+            raw += chunk
     version, inverse, payload_type, length = header.unpack(raw[:8])
+    assert (version, inverse, payload_type) == (0x03, 0xFC, 0x8002)
+    assert struct.unpack_from(">HHB", raw, 8) == (0x0001, 0x0E80, 0x00)
+    offset = 8 + length
+    version, inverse, payload_type, length = header.unpack_from(raw, offset)
     assert (version, inverse, payload_type) == (0x03, 0xFC, 0x8001)
-    assert raw[8:8 + length] == bytes([0x7E, 0x00])
+    assert struct.unpack_from(">HH", raw, offset + 8) == (0x0001, 0x0E80)
+    assert raw[offset + 12 : offset + 8 + length] == bytes([0x7E, 0x00])
 
 
 def test_doip_old_protocol_version_rejected(ecu_host, diag_port):
@@ -116,3 +149,148 @@ def test_ecu_reset_returns_to_default_session(diag):
     assert excinfo.value.nrc == 0x33
     # ECU itself is still up and Running.
     assert diag.read_did_json(0xF100)["state"] == "Running"
+
+
+# -- DoIP entity behaviour (ISO 13400-2:2019) -------------------------------
+
+
+def test_vehicle_identification_announcement(ecu_host, diag_port, diag):
+    announcement = discover_vehicle(ecu_host, diag_port)
+    assert announcement is not None
+    assert announcement["vin"] == diag.read_did_text(0xF190)
+    assert announcement["logical_address"] == 0x0001
+    assert len(announcement["eid"]) == 6
+    assert len(announcement["gid"]) == 6
+    assert announcement["further_action_required"] == 0x00
+    assert announcement["vin_gid_sync_status"] == 0x00
+
+
+def test_vehicle_identification_with_eid(ecu_host, diag_port):
+    announcement = discover_vehicle(ecu_host, diag_port)
+    result = udp_request(ecu_host, diag_port, 0x0002, announcement["eid"])
+    assert result is not None
+    payload_type, payload = result
+    assert payload_type == 0x0004
+    assert parse_vehicle_announcement(payload)["eid"] == announcement["eid"]
+    # A foreign EID is not answered (silence, per standard).
+    assert udp_request(
+        ecu_host, diag_port, 0x0002, b"\xde\xad\xbe\xef\x00\x01",
+        timeout=0.5,
+    ) is None
+
+
+def test_vehicle_identification_with_vin(ecu_host, diag_port, diag):
+    vin = diag.read_did_text(0xF190)
+    result = udp_request(
+        ecu_host, diag_port, 0x0003, vin.encode("ascii")
+    )
+    assert result is not None
+    assert result[0] == 0x0004
+    assert parse_vehicle_announcement(result[1])["vin"] == vin
+    assert udp_request(
+        ecu_host, diag_port, 0x0003, b"XXXXXXXXXXXXXXXXX", timeout=0.5
+    ) is None
+
+
+def test_vehicle_identification_version_ff(ecu_host, diag_port):
+    """Identification requests may use protocol version 0xFF."""
+    header = struct.Struct(">BBHI")
+    frame = header.pack(0xFF, 0x00, 0x0001, 0)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        try:
+            sock.sendto(frame, (ecu_host, diag_port))
+        except PermissionError:
+            sock.connect((ecu_host, diag_port))
+            sock.send(frame)
+        data, _address = sock.recvfrom(4096)
+    payload_type, payload = decode_frame(data)  # answer is version 0x03
+    assert payload_type == 0x0004
+    assert parse_vehicle_announcement(payload)["logical_address"] == 0x0001
+
+
+def test_routing_activation_success(ecu_host, diag_port):
+    client = DiagnosticClient(ecu_host, diag_port)
+    client.connect(activate_routing=False)
+    try:
+        assert client.routing_activation() == 0x10
+        assert client.tester_present() == bytes([0x7E, 0x00])
+    finally:
+        client.close()
+
+
+def test_routing_activation_unsupported_type(ecu_host, diag_port):
+    client = DiagnosticClient(ecu_host, diag_port)
+    client.connect(activate_routing=False)
+    try:
+        assert client.routing_activation(activation_type=0x42) == 0x06
+        # A supported type still activates afterwards.
+        assert client.routing_activation(activation_type=0x00) == 0x10
+    finally:
+        client.close()
+
+
+def test_diagnostic_before_routing_activation_nacked(ecu_host, diag_port):
+    client = DiagnosticClient(ecu_host, diag_port)
+    client.connect(activate_routing=False)
+    try:
+        with pytest.raises(DoIpNack) as excinfo:
+            client.tester_present()
+        assert excinfo.value.code == 0x02  # invalid source address
+    finally:
+        client.close()
+
+
+def test_diagnostic_wrong_target_address_nacked(diag):
+    diag.ecu_address = 0x1234  # not this ECU
+    with pytest.raises(DoIpNack) as excinfo:
+        diag.tester_present()
+    assert excinfo.value.code == 0x03  # unknown target address
+
+
+def test_diagnostic_wrong_source_address_nacked(diag):
+    diag.tester_address = 0x0E99  # not the activated address
+    with pytest.raises(DoIpNack) as excinfo:
+        diag.tester_present()
+    assert excinfo.value.code == 0x02  # invalid source address
+
+
+def test_alive_check(ecu_host, diag_port, diag):
+    assert diag.alive_check() == 0x0E80
+    # Before routing activation the ECU reports address 0x0000.
+    client = DiagnosticClient(ecu_host, diag_port)
+    client.connect(activate_routing=False)
+    try:
+        assert client.alive_check() == 0x0000
+    finally:
+        client.close()
+
+
+def test_diagnostic_ack_precedes_response(diag):
+    assert diag.tester_present() == bytes([0x7E, 0x00])
+    assert diag.last_ack_code == 0x00
+
+
+def test_entity_status_and_power_mode(ecu_host, diag_port, diag):
+    status = diag.entity_status()  # over TCP
+    assert status["node_type"] == 0x01  # DoIP node, not gateway
+    assert status["max_open_sockets"] >= 1
+    assert status["currently_open_sockets"] >= 1
+    assert status["max_data_size"] >= 1024
+    assert diag.power_mode() == 0x01  # ready
+    # Same over UDP.
+    result = udp_request(ecu_host, diag_port, 0x4001)
+    assert result is not None and result[0] == 0x4002
+    assert result[1][0] == 0x01
+    result = udp_request(ecu_host, diag_port, 0x4003)
+    assert result is not None and result[0] == 0x4004
+    assert result[1] == bytes([0x01])
+
+
+def test_unknown_payload_type_generic_nack(ecu_host, diag_port):
+    with socket.create_connection((ecu_host, diag_port), timeout=5) as sock:
+        sock.sendall(encode_frame(0x1234, b"\x00\x00"))
+        data = sock.recv(64)
+    payload_type, payload = decode_frame(data)
+    assert payload_type == 0x0000
+    assert payload == bytes([0x01])  # unknown payload type

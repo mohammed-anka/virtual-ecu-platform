@@ -101,31 +101,39 @@ Notifications go to the IP:port the SubscribeEventgroup came from —
 the same socket a real consumer would listen on. Subscriptions do
 not expire in this implementation.
 
-## 5. Diagnostics: session, SecurityAccess, DID read
+## 5. Diagnostics: DoIP discovery, routing activation, UDS
 
 ```mermaid
 sequenceDiagram
     participant T as Tester (diagnostic client)
-    participant DM as Diagnostic Manager TCP 13400
-    T->>DM: connect (new session state: default, locked)
-    T->>DM: 3E 00 TesterPresent
-    DM-->>T: 7E 00
-    T->>DM: 10 03 DiagnosticSessionControl extended
-    DM-->>T: 50 03 P2 P2*
-    T->>DM: 27 01 SecurityAccess request seed
-    DM-->>T: 67 01 seed (random 32-bit)
+    participant DM as Diagnostic Manager UDP+TCP 13400
+    T->>DM: UDP 0x0001 vehicle identification request
+    DM-->>T: UDP 0x0004 announcement (VIN, addr 0x0001, EID/GID)
+    T->>DM: TCP connect
+    T->>DM: 0x0005 routing activation (tester 0x0E80, type 0x00)
+    DM-->>T: 0x0006 routing activation response (code 0x10)
+    T->>DM: 0x8001 diagnostic message 0E80->0001: 3E 00 TesterPresent
+    DM-->>T: 0x8002 positive ACK (code 0x00)
+    DM-->>T: 0x8001 diagnostic message 0001->0E80: 7E 00
+    T->>DM: 0x8001: 10 03 DiagnosticSessionControl extended
+    DM-->>T: 0x8002 ACK, then 0x8001: 50 03 P2 P2*
+    T->>DM: 0x8001: 27 01 SecurityAccess request seed
+    DM-->>T: 0x8002 ACK, then 0x8001: 67 01 seed (random 32-bit)
     T->>T: key = rotl32(seed XOR 0xDEADBEEF, 3)
-    T->>DM: 27 02 key
-    DM-->>T: 67 02 (unlocked)
-    T->>DM: 22 F190 ReadDataByIdentifier VIN
-    DM-->>T: 62 F190 "WVWZZZ1JZ3W386752"
-    T->>DM: 22 F100 ECU state (JSON)
-    DM-->>T: 62 F100 {"state":"Running","history":[...]}
+    T->>DM: 0x8001: 27 02 key
+    DM-->>T: 0x8002 ACK, then 0x8001: 67 02 (unlocked)
+    T->>DM: 0x8001: 22 F190 ReadDataByIdentifier VIN
+    DM-->>T: 0x8002 ACK, then 0x8001: 62 F190 "WVWZZZ1JZ3W386752"
+    T->>DM: 0x0007 alive check request
+    DM-->>T: 0x0008 alive check response (0x0E80)
 ```
 
 All payloads travel inside DoIP frames per ISO 13400-2:2019
-(version `0x03`, inverse `0xFC`, type `0x8001`, length). Negative responses are
-`7F <SID> <NRC>` — see [protocols.md](protocols.md).
+(version `0x03`, inverse `0xFC`, payload type, length). Diagnostic
+messages before routing activation, from a wrong source, or to a
+wrong target get a negative ACK `0x8003` instead of the positive
+ACK; UDS negative responses are `7F <SID> <NRC>` — see
+[protocols.md](protocols.md).
 
 ## 6. Application restart via RoutineControl
 
@@ -183,7 +191,7 @@ flowchart TD
     B["./image/run_ecu.sh --local<br/>(process, 127.0.0.1)"] --> D["ECU_HOST=127.0.0.1 pytest -v"]
     C --> E["ecu_ready fixture: TesterPresent +<br/>DID F100 == Running (60 s timeout)"]
     D --> E
-    E --> F["29 tests: platform / diagnostics / SOME/IP+SD"]
+    E --> F["42 tests: platform / diagnostics / SOME/IP+SD"]
     F --> G["./image/run_ecu.sh --down<br/>or Ctrl-C"]
 ```
 

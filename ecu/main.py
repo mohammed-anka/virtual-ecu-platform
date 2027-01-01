@@ -68,6 +68,7 @@ class VirtualEcu:
             state_manager=self.state_manager,
             dlt=self.dlt,
             health_manager=self.health_manager,
+            doip_config=config.get("diagnostics", {}),
         )
         self.execution_manager = ExecutionManager(dlt=self.dlt)
         self.diagnostic_manager.bind_execution_manager(

@@ -10,13 +10,13 @@ against it.
 ```
                  vehicle ethernet (docker bridge 172.28.0.0/24)
    ┌──────────────────────┐                    ┌────────────────────────────┐
-   │  pytest system tests │   UDS/DoIP  tcp    │  Virtual ECU 172.28.0.10   │
+   │  pytest system tests │   DoIP  tcp+udp    │  Virtual ECU 172.28.0.10   │
    │  (tester)            │ ─────────────────► │                            │
    │                      │   SOME/IP   udp    │  Execution Manager         │
    │  clients/            │ ─────────────────► │  State Manager             │
    │   diagnostic_client  │   SOME/IP-SD udp   │  SOME/IP app (VehicleSvc)  │
    │   someip_client      │ ─────────────────► │  SOME/IP-SD                │
-   │   sd_client          │                    │  Diagnostic Manager (UDS)  │
+   │   sd_client          │                    │  Diagnostic Manager (DoIP)  │
    └──────────────────────┘                    │  DLT Manager               │
                                                │  Health Manager            │
                                                │  Persistency               │
@@ -32,7 +32,7 @@ against it.
 | `ecu/state_manager/` | ECU state machine: Off → Startup → Running → Update/Shutdown |
 | `ecu/someip/` | SOME/IP application (VehicleService) with real binary header |
 | `ecu/someip_sd/` | SOME/IP-SD Offer/Find/Subscribe, service registry with TTL |
-| `ecu/diagnostic_manager/` | UDS diagnostics over DoIP (ISO 13400-2:2019) TCP framing |
+| `ecu/diagnostic_manager/` | DoIP entity (ISO 13400-2:2019): identification, routing activation, alive check, UDS diagnostics |
 | `ecu/dlt_manager/` | DLT-style logging: contexts, levels, ring buffer |
 | `ecu/health_manager/` | Heartbeat watchdog supervision |
 | `ecu/persistency/` | Key-value storage surviving restarts |
@@ -53,7 +53,7 @@ dedicated docker bridge network (`172.28.0.0/24`).
 
 | Interface | Address | Purpose |
 | --- | --- | --- |
-| UDS diagnostics | `172.28.0.10:13400/tcp` | DoIP ISO 13400-2:2019 UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E) |
+| DoIP diagnostics | `172.28.0.10:13400/tcp+udp` | ISO 13400-2:2019: UDP identification, TCP routing activation, UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E), ECU addr `0x0001` |
 | SOME/IP | `172.28.0.10:30501/udp` | VehicleService `0x1234` method calls + events |
 | SOME/IP-SD | `172.28.0.10:30490/udp` | OfferService / FindService / SubscribeEventgroup |
 
