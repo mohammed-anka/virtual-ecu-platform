@@ -448,7 +448,21 @@ def pytest_sessionfinish(session, exitstatus):
     config = session.config
     recorder = getattr(config, "_ecu_output", None)
     if recorder is not None and not config.option.collectonly:
-        recorder.finish(f"exitstatus={exitstatus}")
+        stats = {}
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            stats = {
+                key: len(value)
+                for key, value in reporter.stats.items()
+            }
+        total = getattr(session, "testscollected", 0)
+        recorder.finish(
+            f"exitstatus={exitstatus} total={total} "
+            f"passed={stats.get('passed', 0)} "
+            f"failed={stats.get('failed', 0)} "
+            f"errors={stats.get('error', 0)} "
+            f"skipped={stats.get('skipped', 0)}"
+        )
     recorder = getattr(config, "_ecu_evidence", None)
     if (
         recorder is None

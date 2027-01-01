@@ -38,7 +38,7 @@ system_tests/
 │   ├── test_native_apps.py    9 tests, marker: native
 │   ├── test_ssh.py            3 tests, marker: ssh
 │   ├── test_network_management.py 3 tests, marker: nm
-│   └── test_framework.py      20 tests, marker: framework (18 offline)
+│   └── test_framework.py      21 tests, marker: framework (19 offline)
 └── README.md              short run reference
 ```
 
@@ -143,7 +143,13 @@ output/
 ```
 
 A failure is analysed from its own `test_cases_data/...` folder
-without searching the full log. CI uploads `output/` as artifact.
+without searching the full log. In GitHub Actions the output
+folder is uploaded as the **system-test-results** artifact
+(30-day retention) for analysis, and the end of the execution
+page shows a job summary with total / passed / failed / error /
+skipped counts (from `junit.xml`, via
+`python -m framework.summary`), including failed/error test
+names.
 
 Client highlights: `DiagnosticClient.request()` raises
 `NegativeResponse(sid, nrc)` on `0x7F` replies and offers
@@ -156,7 +162,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (80 tests)
+## Test inventory (81 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -252,7 +258,7 @@ makes absence a failure.
 | `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
 | `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
 
-### `tests/test_framework.py` — marker `framework` (20, 18 offline)
+### `tests/test_framework.py` — marker `framework` (21, 19 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -355,7 +361,7 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 80 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 81 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
 | `target` fixture, roles instead of addresses | `BaseTestCase`/`EcuApiWrapper`: tests use only `self.<name>`; main `ecu` fixture bound automatically |
