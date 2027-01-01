@@ -31,6 +31,16 @@ NM_VALID_PAYLOADS: list[str] = [
     "4E4D3301",
 ]
 
+# DEVELOPER: mirror of DTC_CATALOG in ecu/fault_memory/fault_memory.py
+DTC_CODES: dict[int, str] = {
+    0xE10001: "application_crash",
+    0xE10002: "health_check_failed",
+    0xE20001: "nm_invalid_payload",
+    0xE20002: "nm_keepalive_lost",
+    0xE30001: "native_app_failed",
+    0xE40001: "security_access_failed",
+}
+
 
 @dataclass(frozen=True)
 class EcuConfig:
@@ -47,6 +57,7 @@ class EcuConfig:
     someip_port: int = 30501
     sd_port: int = 30490
     nm_port: int = 30502
+    dlt_port: int = 3490
     nm_valid_payloads: tuple[bytes, ...] = tuple(
         bytes.fromhex(p) for p in NM_VALID_PAYLOADS
     )

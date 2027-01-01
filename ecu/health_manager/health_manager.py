@@ -19,6 +19,7 @@ class HealthManager:
         self._heartbeats: dict[str, dict] = {}
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._fault_memory = None
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -34,6 +35,9 @@ class HealthManager:
         if self._thread:
             self._thread.join(timeout=2)
             self._thread = None
+
+    def bind_fault_memory(self, fault_memory) -> None:
+        self._fault_memory = fault_memory
 
     def supervise(self, name: str, deadline_s: float = 5.0) -> None:
         with self._lock:
@@ -82,4 +86,8 @@ class HealthManager:
                         self._dlt.error(
                             "HLTH",
                             f"heartbeat deadline missed: {name}",
+                        )
+                    if self._fault_memory is not None:
+                        self._fault_memory.report(
+                            0xE10002, f"heartbeat missed: {name}"
                         )

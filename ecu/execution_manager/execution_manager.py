@@ -64,6 +64,10 @@ class ExecutionManager:
         self._dlt = dlt
         self._apps: dict[str, _AppRecord] = {}
         self._lock = threading.RLock()
+        self._fault_memory = None
+
+    def bind_fault_memory(self, fault_memory) -> None:
+        self._fault_memory = fault_memory
 
     # -- registration -----------------------------------------------------
     def register(self, spec: AppSpec) -> None:
@@ -129,6 +133,10 @@ class ExecutionManager:
                 record.state = AppState.FAILED
                 record.last_error = str(exc)
                 self._log(f"application {name} failed to start: {exc}")
+                if self._fault_memory is not None:
+                    self._fault_memory.report(
+                        0xE10001, f"application {name}: {exc}"
+                    )
                 raise
             record.state = AppState.RUNNING
             record.started_at = time.monotonic()

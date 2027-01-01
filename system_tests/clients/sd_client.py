@@ -14,6 +14,12 @@ from .someip_client import decode as decode_someip
 from .someip_client import encode as encode_someip
 from .someip_client import send_datagram
 
+try:
+    from framework.packet_capture import record_packet as _record
+except Exception:  # noqa: BLE001
+    def _record(*args, **kwargs):
+        pass
+
 SD_SERVICE_ID = 0xFFFF
 SD_METHOD_ID = 0x8100
 
@@ -205,6 +211,8 @@ class SdClient:
             self._socket.settimeout(timeout)
         try:
             data, _address = self._socket.recvfrom(4096)
+            _record("rx", "sd", data, src_host=self.host,
+                    src_port=self.port)
         finally:
             self._socket.settimeout(self.timeout)
         return decode_someip(data)

@@ -26,6 +26,7 @@ services:
       - "30490:30490/udp"   # SOME/IP-SD
       - "30502:30502/udp"   # NM3 network management
       - "2222:22/tcp"       # SSH key-only root debugging
+      - "3490:3490/tcp"     # DLT live log streaming / capture
     volumes:
       - ecu-persistency:/var/lib/virtual-ecu
     restart: "no"

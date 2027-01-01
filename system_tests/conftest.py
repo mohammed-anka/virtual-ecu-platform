@@ -50,7 +50,8 @@ import os
 import pytest
 
 from framework.evidence import ARTIFACT_LEVELS, EvidenceRecorder, TestRecord
-from framework.logs import DltLogCapture
+from framework.logs import DltLogCapture, DltStreamCapture
+from framework.packet_capture import SNIFFER, PacketCapture
 from framework.output import TestOutputRecorder
 from framework.targets import EcuTarget, resolve_target
 
@@ -327,6 +328,21 @@ class EcuTestContext:
         )
 
     @property
+    def dlt_stream(self):
+        """Live DLT streaming capture (filter on start())."""
+        return self._lazy(
+            "dlt_stream",
+            lambda: DltStreamCapture(
+                self.config.ecu_ip, self.config.dlt_port
+            ),
+        )
+
+    @property
+    def packet_capture(self):
+        """Packet sniffing/filtering capture (start() to begin)."""
+        return self._lazy("packet_capture", PacketCapture)
+
+    @property
     def native_cpu_burnout(self):
         """cpu_burnout app info from DID 0xF104.
 
@@ -367,7 +383,7 @@ class EcuTestContext:
 
     def close(self):
         for name, obj in reversed(list(self._created.items())):
-            if name == "dlt_capture":
+            if name in ("dlt_capture", "dlt_stream"):
                 obj.stop()
             elif hasattr(obj, "close"):
                 obj.close()
@@ -408,6 +424,7 @@ def _traceability_properties(item) -> dict:
 
 
 def pytest_runtest_setup(item):
+    item._ecu_packet_marker = SNIFFER.marker()
     # JUnit XML properties (ITF attribute-plugin equivalent); must
     # be on the item before the test runs for junitxml to pick up.
     for key, value in _traceability_properties(item).items():
@@ -422,6 +439,18 @@ def pytest_runtest_makereport(item, call):
     recorder = getattr(item.config, "_ecu_output", None)
     if recorder is not None:
         recorder.record_report(report)
+        if report.when == "teardown":
+            # Per-test packet sniffing dump for failure analysis.
+            try:
+                capture = PacketCapture()
+                capture._marker = getattr(
+                    item, "_ecu_packet_marker", 0
+                )
+                test_dir = recorder.test_case_dir(item.nodeid)
+                capture.export_jsonl(test_dir / "packets.jsonl")
+                capture.export_pcap(test_dir / "packets.pcap")
+            except Exception:  # noqa: BLE001 - never fail a test
+                pass
     if report.when != "call" and not (
         report.when == "setup" and report.skipped
     ):

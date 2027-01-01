@@ -23,6 +23,12 @@ import socket
 import struct
 import time
 
+try:
+    from framework.packet_capture import record_packet as _record
+except Exception:  # noqa: BLE001
+    def _record(*args, **kwargs):
+        pass
+
 DOIP_HEADER = struct.Struct(">BBHI")
 DOIP_VERSION = 0x03  # ISO 13400-2:2019
 TESTER_LOGICAL_ADDRESS = 0x0E80
@@ -111,12 +117,14 @@ def udp_request(
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.settimeout(timeout)
         try:
+            _record("tx", "doip", frame, dst_host=host, dst_port=port)
             try:
                 sock.sendto(frame, (host, port))
             except PermissionError:
                 sock.connect((host, port))
                 sock.send(frame)
             data, _address = sock.recvfrom(4096)
+            _record("rx", "doip", data, src_host=host, src_port=port)
             return decode_frame(data)
         except (socket.timeout, ConnectionRefusedError):
             if attempt < 4:
@@ -183,7 +191,10 @@ class DiagnosticClient:
     # -- DoIP transport -----------------------------------------------------
     def _send_frame(self, payload_type: int, payload: bytes = b"") -> None:
         assert self._socket is not None, "not connected"
-        self._socket.sendall(encode_frame(payload_type, payload))
+        frame = encode_frame(payload_type, payload)
+        _record("tx", "doip", frame, dst_host=self.host,
+                dst_port=self.port, transport="tcp")
+        self._socket.sendall(frame)
 
     def _recv_frame(self) -> tuple[int, bytes]:
         assert self._socket is not None, "not connected"
@@ -192,7 +203,10 @@ class DiagnosticClient:
         assert version == DOIP_VERSION and inverse == 0xFC, (
             "bad DoIP header (expected ISO 13400-2:2019, version 0x03)"
         )
-        return payload_type, self._recv_exactly(length)
+        payload = self._recv_exactly(length)
+        _record("rx", "doip", header + payload, src_host=self.host,
+                src_port=self.port, transport="tcp")
+        return payload_type, payload
 
     def routing_activation(
         self,

@@ -41,7 +41,7 @@ against it.
 | `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
 | `ecu/main.py` | Boot: state → execution manager → offer services → Running |
 | `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
-| `system_tests/` | ITF-style pytest framework (81 tests: target profiles, capability gating, evidence) + independent protocol clients |
+| `system_tests/` | ITF-style pytest framework (92 tests: target profiles, capability gating, evidence) + independent protocol clients |
 | `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
 | `docs/` | Full documentation: architecture, diagrams, protocols, testing, extending |
 

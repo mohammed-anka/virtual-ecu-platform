@@ -33,12 +33,12 @@ system_tests/
 │   └── sd_client.py           SD client; also receives notifications
 ├── tests/                 one file + one class per test case
 │   ├── platform/          7 test cases, marker: platform
-│   ├── diagnostics/       29 test cases, marker: diagnostics
+│   ├── diagnostics/       36 test cases, marker: diagnostics
 │   ├── someip_and_sd/     9 test cases, markers: someip + sd
 │   ├── native_apps/       9 test cases, marker: native
 │   ├── ssh/               3 test cases, marker: ssh
 │   ├── network_management/ 3 test cases, marker: nm
-│   └── framework_tests/   21 test cases, marker: framework (19 offline)
+│   └── framework_tests/   25 test cases, marker: framework (21 offline)
 └── README.md              short run reference
 ```
 
@@ -163,7 +163,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (81 tests)
+## Test inventory (92 tests)
 
 ### `tests/platform/` — marker `platform` (7)
 
@@ -177,7 +177,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_restart_application_via_routine_control` | Extended + unlock → restart `someip_application`; count ≥ 1; SOME/IP answers again |
 | `test_restart_requires_security_unlock` | Restart while locked → NRC `0x33` |
 
-### `tests/diagnostics/` — marker `diagnostics` (29)
+### `tests/diagnostics/` — marker `diagnostics` (36)
 
 | Test | Verifies |
 | --- | --- |
@@ -259,7 +259,7 @@ makes absence a failure.
 | `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
 | `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
 
-### `tests/framework_tests/` — marker `framework` (21, 19 offline)
+### `tests/framework_tests/` — marker `framework` (25, 21 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -365,7 +365,7 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 81 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 92 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
 | `target` fixture, roles instead of addresses | `BaseTestCase`/`EcuApiWrapper`: tests use only `self.<name>`; main `ecu` fixture bound automatically |
@@ -442,3 +442,30 @@ When execution does run, on `ubuntu-latest`:
    started.
 
 Flow diagram: [flow-diagrams.md](flow-diagrams.md#7-github-actions-ci-flow).
+
+
+## Capture: DLT streaming/filtering + packet sniffing/filtering
+
+- **DLT live capture**: `capture = self.dlt_stream.start(
+  contexts=("DEM",), max_level="WARN")`, then
+  `capture.wait_for("DTC")`, `capture.query(contains=...)`,
+  `capture.stop()`, `export_jsonl/text`. Filtering by
+  context(s), level(s)/max_level, contains and regex, applied
+  server-side (ECU TCP 3490) and client-side (`DltFilter`).
+  Snapshot/diff capture remains `self.dlt_capture`.
+- **Packet sniffing**: every framework client/manager records
+  tx/rx packets (DoIP, SOME/IP, SD, NM) into a session sniffer.
+  `capture = self.packet_capture.start()`, then filter with
+  `capture.query(protocol="doip", uds_sid=0x19)`,
+  `capture.assert_seen(protocol="someip", someip_service=0x1234)`,
+  `capture.wait_for(...)`, `export_jsonl(...)`,
+  `export_pcap(...)` (Wireshark-openable). Filters: protocol,
+  direction, port, host, contains_hex/text, uds_sid,
+  someip_service/method, length range, hex regex
+  (`PacketFilter`). Raw AF_PACKET sniffing is attempted by
+  `try_raw_sniff()` when privileges allow; instrumented capture
+  always works. Every test's packets are also dumped to
+  `output/test_cases_data/<node-id>/packets.jsonl` + `packets.pcap`.
+- **DTCs**: `self.diagnostic_manager.read_dtcs()`,
+  `dtc_count()`, `supported_dtcs()`, `dtc_extended_data(code)`,
+  `clear_dtcs()`, `fault_memory_status()`.

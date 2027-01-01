@@ -95,8 +95,29 @@ class EcuApiWrapper:
 
     @property
     def dlt_capture(self):
-        """DLT log capture, started on first access."""
+        """DLT log capture (snapshot/diff), started on first access."""
         return self.ecu.dlt_capture
+
+    @property
+    def dlt_stream(self):
+        """Live DLT streaming capture with filtering (TCP 3490).
+
+        ``capture = self.dlt_stream.start(context="DEM",
+        max_level="WARN")`` then ``capture.wait_for("DTC")`` /
+        ``capture.stop()`` / ``capture.query(...)``.
+        """
+        return self.ecu.dlt_stream
+
+    @property
+    def packet_capture(self):
+        """Packet sniffing + filtering over all framework traffic.
+
+        ``capture = self.packet_capture.start()`` then
+        ``capture.query(protocol="doip", uds_sid=0x19)``,
+        ``capture.assert_seen(protocol="someip",
+        someip_service=0x1234)``, ``capture.export_pcap(path)``.
+        """
+        return self.ecu.packet_capture
 
     @property
     def native_cpu_burnout(self):
