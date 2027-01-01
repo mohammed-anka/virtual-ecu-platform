@@ -1,23 +1,113 @@
 name: ECU System Tests
 
+# Change-aware CI (project decision): do not execute everything on
+# every commit/push.
+#   docs / agent docs / non-target only -> no execution
+#   test changes                        -> targeted suites
+#   native payload changes              -> native matrix + suite
+#   ECU / image / workflow / framework  -> everything (major)
+#   manual dispatch                     -> exactly the requested suite
+# Classification lives in system_tests/framework/ci_plan.py and is
+# unit-tested offline. Required checks always report (as a no-op
+# for docs-only changes) so branch protection stays satisfiable.
+
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test suite to execute (manual request overrides change detection)"
+        type: choice
+        default: all
+        options:
+          - all
+          - diagnostics
+          - platform
+          - someip
+          - sd
+          - native
+          - framework
+          - offline
+          - none
+
+# A new commit on a PR cancels the previous run: execution happens
+# once for the latest state, not once per commit in a burst.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    name: Plan CI execution
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      marker: ${{ steps.plan.outputs.marker }}
+      reason: ${{ steps.plan.outputs.reason }}
+      run_lint: ${{ steps.plan.outputs.run_lint }}
+      run_native_matrix: ${{ steps.plan.outputs.run_native_matrix }}
+      need_ecu: ${{ steps.plan.outputs.need_ecu }}
+      include_native_apps: ${{ steps.plan.outputs.include_native_apps }}
+      require_native_apps: ${{ steps.plan.outputs.require_native_apps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_SUITE: ${{ inputs.suite }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            python3 system_tests/framework/ci_plan.py \
+              --manual-suite "$MANUAL_SUITE" < /dev/null
+          else
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA" \
+                > /tmp/changed-files.txt
+            elif [ -n "$PUSH_BEFORE" ] && \
+                 [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              git diff --name-only "$PUSH_BEFORE" "$PUSH_AFTER" \
+                > /tmp/changed-files.txt
+            else
+              : > /tmp/changed-files.txt
+            fi
+            echo "Changed files:"
+            cat /tmp/changed-files.txt
+            DRAFT_FLAG=""
+            if [ "$IS_DRAFT" = "true" ]; then DRAFT_FLAG="--draft"; fi
+            python3 system_tests/framework/ci_plan.py $DRAFT_FLAG \
+              < /tmp/changed-files.txt
+          fi
+
   lint-and-unit:
     name: Lint & compile check
     runs-on: ubuntu-latest
+    needs: [changes]
     steps:
+      - name: No execution for this change
+        if: needs.changes.outputs.run_lint != 'true'
+        run: echo "Skipped - ${{ needs.changes.outputs.reason }}"
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.run_lint == 'true'
       - uses: actions/setup-python@v5
+        if: needs.changes.outputs.run_lint == 'true'
         with:
           python-version: "3.12"
       - name: Compile all Python sources
+        if: needs.changes.outputs.run_lint == 'true'
         run: python -m compileall -q ecu system_tests
-      - name: Byte-compile / syntax is clean, check for obvious issues
+      - name: Validate ECU config JSON
+        if: needs.changes.outputs.run_lint == 'true'
         run: |
           python - <<'PY'
           import json, pathlib
@@ -28,6 +118,8 @@ jobs:
   native-apps:
     name: Native apps build (matrix)
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.run_native_matrix == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -76,23 +168,42 @@ jobs:
   system-tests:
     name: System tests against virtual ECU
     runs-on: ubuntu-latest
-    needs: [lint-and-unit, native-apps]
+    needs: [changes, lint-and-unit, native-apps]
+    if: >-
+      always() &&
+      needs.changes.result == 'success' &&
+      needs.lint-and-unit.result == 'success' &&
+      (needs.native-apps.result == 'success' ||
+       needs.native-apps.result == 'skipped')
     env:
       ECU_HOST: 172.28.0.10
       ECU_DIAG_PORT: "13400"
       ECU_SOMEIP_PORT: "30501"
       ECU_SD_PORT: "30490"
-      ECU_REQUIRE_NATIVE_APPS: "1"
+      # Native absence must fail, never silently skip, whenever
+      # native tests are part of the planned selection.
+      ECU_REQUIRE_NATIVE_APPS: ${{ needs.changes.outputs.require_native_apps == 'true' && '1' || '0' }}
     steps:
+      - name: No execution for this change
+        if: needs.changes.outputs.mode == 'none'
+        run: echo "Skipped - ${{ needs.changes.outputs.reason }}"
+
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.mode != 'none'
 
       - name: Build ECU image
-        run: docker build -f image/Dockerfile --build-arg INCLUDE_NATIVE_TEST_APPS=1 -t virtual-ecu:latest .
+        if: needs.changes.outputs.need_ecu == 'true'
+        run: >-
+          docker build -f image/Dockerfile
+          --build-arg INCLUDE_NATIVE_TEST_APPS=${{ needs.changes.outputs.include_native_apps == 'true' && '1' || '0' }}
+          -t virtual-ecu:latest .
 
       - name: Start virtual ECU (fixed IP 172.28.0.10)
+        if: needs.changes.outputs.need_ecu == 'true'
         run: docker compose -f image/docker-compose.yml up -d
 
       - name: Wait for ECU diagnostics port
+        if: needs.changes.outputs.need_ecu == 'true'
         run: |
           for i in $(seq 1 30); do
             if (echo > /dev/tcp/172.28.0.10/13400) 2>/dev/null; then
@@ -107,36 +218,50 @@ jobs:
           exit 1
 
       - uses: actions/setup-python@v5
+        if: needs.changes.outputs.mode != 'none'
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: needs.changes.outputs.mode != 'none'
         run: pip install -r system_tests/requirements.txt
 
-      - name: Run pytest system tests against the ECU
+      - name: Run planned pytest selection
+        if: needs.changes.outputs.mode != 'none'
         working-directory: system_tests
+        env:
+          MARKER: ${{ needs.changes.outputs.marker }}
+          REASON: ${{ needs.changes.outputs.reason }}
         run: |
-          pytest -v \
-            --junitxml=test-report.xml \
-            2>&1 | tee pytest-output.txt
+          echo "CI plan: $REASON (marker: '${MARKER:-all tests}')"
+          if [ -n "$MARKER" ]; then
+            pytest -v -m "$MARKER" \
+              --junitxml=test-report.xml \
+              2>&1 | tee pytest-output.txt
+          else
+            pytest -v \
+              --junitxml=test-report.xml \
+              2>&1 | tee pytest-output.txt
+          fi
 
       - name: Collect ECU logs
-        if: always()
+        if: always() && needs.changes.outputs.need_ecu == 'true'
         run: |
           docker compose -f image/docker-compose.yml logs ecu \
             > ecu-logs.txt 2>&1 || true
 
-      - name: Upload test report and ECU logs
-        if: always()
+      - name: Upload test report, evidence and ECU logs
+        if: always() && needs.changes.outputs.mode != 'none'
         uses: actions/upload-artifact@v4
         with:
           name: system-test-results
           path: |
             system_tests/test-report.xml
             system_tests/pytest-output.txt
+            system_tests/itf-run/
             ecu-logs.txt
           if-no-files-found: ignore
 
       - name: Tear down ECU
-        if: always()
+        if: always() && needs.changes.outputs.need_ecu == 'true'
         run: docker compose -f image/docker-compose.yml down -v

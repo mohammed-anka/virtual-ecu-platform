@@ -36,7 +36,7 @@ system_tests/
 │   ├── test_diagnostics.py    26 tests, marker: diagnostics
 │   ├── test_someip_and_sd.py  9 tests, markers: someip + sd
 │   ├── test_native_apps.py    9 tests, marker: native
-│   └── test_framework.py      11 tests, marker: framework (10 offline)
+│   └── test_framework.py      15 tests, marker: framework (14 offline)
 └── README.md              short run reference
 ```
 
@@ -107,7 +107,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (62 tests)
+## Test inventory (66 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -184,7 +184,7 @@ Native tests skip locally when the payload is not installed (see
 `native_cpu_burnout` fixture); in CI `ECU_REQUIRE_NATIVE_APPS=1`
 makes absence a failure.
 
-### `tests/test_framework.py` — marker `framework` (11, 10 offline)
+### `tests/test_framework.py` — marker `framework` (15, 14 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -198,6 +198,10 @@ makes absence a failure.
 | `test_dlt_log_filter_and_capture_diff` | DLT filter + baseline/diff capture |
 | `test_evidence_levels_write_json_and_html` | Evidence levels and artifact files |
 | `test_cli_validate_and_plan` | `framework` CLI validate/plan, invalid target exit code |
+| `test_ci_plan_docs_only_runs_nothing` | Docs/agent-docs-only changes plan no execution |
+| `test_ci_plan_test_changes_run_targeted_suites` | Test/client/native changes plan targeted suites |
+| `test_ci_plan_ecu_and_framework_changes_run_everything` | ECU/image/workflow/framework/unknown changes plan full run |
+| `test_ci_plan_manual_request_and_draft` | Manual suite overrides detection; draft PRs run nothing |
 | `test_target_roles_and_dlt_capture` | Online: target roles + DLT capture against the ECU |
 
 Tests are order-independent and leave the vehicle stopped
@@ -283,7 +287,7 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 62 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 66 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
 | `target` fixture, roles instead of addresses | `target` fixture with `diag()/someip()/sd()/dlt_logs()` roles; old fixtures kept |
@@ -311,31 +315,52 @@ Not adopted, deliberately:
 
 Roadmap candidates (not in this change): QEMU profile when the
 QEMU image is real; pcap capture around SOME/IP-SD; per-test ECU
-restart/isolation using the `lifecycle` capability; evidence
-upload in CI artifacts; requirement IDs in `test_properties`
+restart/isolation using the `lifecycle` capability; requirement IDs in `test_properties`
 once requirements exist as data.
 
 ## CI behaviour
 
-`.github/workflows/system-tests.yml` runs on push to `main`, pull
-requests, and manual dispatch, on `ubuntu-latest`:
+CI is **change-aware**: it does not execute everything on every
+commit or push. A first `changes` job classifies the changed files
+with `system_tests/framework/ci_plan.py` (unit-tested offline) and
+the rest of the pipeline follows the plan:
 
-1. **Lint & compile check** — `python -m compileall ecu
-   system_tests` and JSON validation of the ECU config.
-2. **Native apps build (matrix)** — compile `native_apps/` for
-   `linux-x86_64` (plus a 1 s `cpu_burnout` smoke run) and
-   cross-compile `linux-arm64` (ELF architecture verified with
-   `file`). QNX is not built in CI (SDP is licence-gated).
-3. **System tests** (needs jobs 1+2) — build the ECU image with
-   `INCLUDE_NATIVE_TEST_APPS=1`, start it
-   with docker compose at `172.28.0.10`, poll TCP 13400 for up to
-   60 s (dumping ECU logs and failing if it never opens), install
-   pytest, run the suite with `ECU_HOST=172.28.0.10`,
-   `ECU_REQUIRE_NATIVE_APPS=1` and JUnit XML
-   output.
+| Change | Execution |
+| --- | --- |
+| Docs, agent docs (`AGENTS.md`), other non-target files only | **None.** Required checks report as a no-op so branch protection stays satisfiable; nothing is built or tested |
+| Test files / test clients | **Targeted suites** for what changed (e.g. `test_diagnostics.py` → `-m diagnostics`; diagnostic client → diagnostics + platform + native) |
+| Native payload code (`native_apps/`) | Native build matrix + native suite |
+| ECU code (`ecu/`), image, workflow, test-framework core | **Everything** — ECU changes are major: lint, native matrix, full 66-test suite |
+| Unknown paths / no file list | Everything (fail safe) |
+| Draft PR | None, until marked ready for review |
+| Manual dispatch | Exactly the requested `suite` (`all`, `diagnostics`, `platform`, `someip`, `sd`, `native`, `framework`, `offline`, `none`) — a tester request overrides detection |
+
+New commits on a PR cancel the previous in-progress run for that
+PR, so execution happens once for the latest state, not once per
+commit pushed in a burst.
+
+When execution does run, on `ubuntu-latest`:
+
+1. **Lint & compile check** (required) — `python -m compileall ecu
+   system_tests` and JSON validation of the ECU config; a no-op
+   echo for docs-only changes.
+2. **Native apps build (matrix)** — only when the plan calls for
+   it: compile `native_apps/` for `linux-x86_64` (plus a 1 s
+   `cpu_burnout` smoke run) and cross-compile `linux-arm64` (ELF
+   architecture verified with `file`). QNX is not built in CI
+   (SDP is licence-gated).
+3. **System tests against virtual ECU** (required) — build the ECU
+   image (native payloads included only when native tests are
+   selected), start it with docker compose at `172.28.0.10`, poll
+   TCP 13400, install pytest, run the planned marker selection (or
+   the full suite) with JUnit XML output. `ECU_REQUIRE_NATIVE_APPS=1`
+   whenever native tests are selected, so absence fails, never
+   silently skips. A no-op echo for docs-only changes; no ECU is
+   built for the `offline` suite.
 4. **Artifacts** — `system-test-results` containing
-   `test-report.xml`, `pytest-output.txt`, `ecu-logs.txt` (uploaded
-   even on failure).
-5. **Teardown** — `docker compose down -v` always runs.
+   `test-report.xml`, `pytest-output.txt`, `ecu-logs.txt` and the
+   `itf-run/` evidence (uploaded even on failure).
+5. **Teardown** — `docker compose down -v` whenever an ECU was
+   started.
 
 Flow diagram: [flow-diagrams.md](flow-diagrams.md#7-github-actions-ci-flow).
