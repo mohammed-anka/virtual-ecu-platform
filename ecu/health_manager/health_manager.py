@@ -43,6 +43,11 @@ class HealthManager:
                 "healthy": True,
             }
 
+    def release(self, name: str) -> None:
+        """Stop supervising (e.g. a native test app that finished)."""
+        with self._lock:
+            self._heartbeats.pop(name, None)
+
     def heartbeat(self, name: str) -> None:
         with self._lock:
             entry = self._heartbeats.setdefault(

@@ -7,7 +7,8 @@ localhost ports during development / CI smoke runs:
     ECU_BIND_HOST, ECU_ADVERTISED_HOST, ECU_DIAG_PORT,
     ECU_SOMEIP_PORT, ECU_SD_PORT, ECU_PERSISTENCY_PATH, ECU_CONFIG,
     ECU_LOGICAL_ADDRESS, ECU_EID, ECU_GID,
-    ECU_DOIP_ANNOUNCEMENT_TARGET, ECU_DOIP_ANNOUNCEMENT_ENABLED
+    ECU_DOIP_ANNOUNCEMENT_TARGET, ECU_DOIP_ANNOUNCEMENT_ENABLED,
+    ECU_NATIVE_APPS_DIR, ECU_PLATFORM_OS, ECU_PLATFORM_ARCH
 """
 
 from __future__ import annotations
@@ -53,6 +54,13 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
         diag["announcement_enabled"] = os.environ[
             "ECU_DOIP_ANNOUNCEMENT_ENABLED"
         ].lower() not in ("0", "false", "no")
+    native = config.setdefault("native_apps", {})
+    if os.environ.get("ECU_NATIVE_APPS_DIR"):
+        native["dir"] = os.environ["ECU_NATIVE_APPS_DIR"]
+    if os.environ.get("ECU_PLATFORM_OS"):
+        native["platform_os"] = os.environ["ECU_PLATFORM_OS"]
+    if os.environ.get("ECU_PLATFORM_ARCH"):
+        native["platform_arch"] = os.environ["ECU_PLATFORM_ARCH"]
     if os.environ.get("ECU_PERSISTENCY_PATH"):
         config.setdefault("persistency", {})["path"] = os.environ[
             "ECU_PERSISTENCY_PATH"

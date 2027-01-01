@@ -215,6 +215,34 @@ persistency.json` on a Docker volume; override with
 `ECU_PERSISTENCY_PATH`). Keys in use: `cruise_target_kmh`,
 `odometer_km`. Values must be JSON-serialisable.
 
+## Native App Manager
+
+- **Responsibility:** supervise on-target native test payloads from
+  `native_apps/` (e.g. `cpu_burnout`). Separate from the Execution
+  Manager because platform apps are in-process Python objects, while
+  payloads are external subprocesses needing manifest/target checks,
+  parameter caps, timeouts and result capture. The Execution
+  Manager supervises this manager as a platform application.
+- **Discovery:** scans `ECU_NATIVE_APPS_DIR` (default
+  `/opt/ecu/native_apps`) for `<app>/manifest.json` on every query.
+  Manifests declare entry binary, `supported_targets`, parameter
+  ranges/defaults and safety limits; packaging stamps
+  `built_target` {os, arch}. A payload whose `built_target` does not
+  match the platform (`ECU_PLATFORM_OS`/`ECU_PLATFORM_ARCH`,
+  defaulting to the host) is refused at start (NRC `0x22`), never
+  exec'd.
+- **Lifecycle:** `idle -> running -> finished | failed | stopped`.
+  One instance per app; argv built only from manifest-declared
+  parameters; hard timeout = `duration_sec` + 10 s then kill;
+  stop = SIGTERM, 3 s grace, SIGKILL. Last JSON line on stdout is
+  the result; exit code and stderr tail are kept.
+- **Interfaces:** RoutineControl `0xFF10` (start/stop/results,
+  start/stop gated by extended session + SecurityAccess), DID
+  `0xF104` (platform + app list/state/result), DLT context `NAPP`,
+  Health Manager heartbeat `native:<app>` while running.
+- **Files:** `ecu/native_app_manager/native_app_manager.py`;
+  payloads and build system in `native_apps/` (see its README).
+
 ## Runtime wiring (`ecu/main.py`, `ecu/config.py`, `ecu/udp.py`)
 
 `VirtualEcu(config)` constructs components, maps config app names to

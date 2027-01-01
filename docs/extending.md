@@ -89,6 +89,34 @@ the Execution Manager.
 5. Add client support + tests (positive and negative paths) and
    document in [protocols.md](protocols.md#services).
 
+## Add a native test application (on-target payload)
+
+For low-level tests that must execute **on** the ECU (CPU load,
+memory pressure, …). Full rules in
+[`../native_apps/README.md`](../native_apps/README.md); summary:
+
+1. Create `native_apps/<app>/` with portable C11 `main.c`
+   (pthreads only; OS specifics via `native_apps/common/`), a
+   `CMakeLists.txt` (`add_executable` + `native_app_package(<app>)`)
+   and `manifest.json` declaring `supported_targets`, `parameters`
+   (min/max/default) and `safety` limits. Enforce hard caps in the
+   binary itself and honour SIGTERM.
+2. Emit exactly one JSON result line on stdout at exit — the
+   Native App Manager captures it for DID `0xF104` readback.
+3. Add `add_subdirectory(<app>)` to `native_apps/CMakeLists.txt`.
+4. Build/package per target:
+   `cmake --preset linux-x86_64 && cmake --build --preset linux-x86_64`
+   then `cmake --install build/linux-x86_64 --prefix build/linux-x86_64/dist`.
+   The manifest is stamped with `built_target`; the ECU refuses
+   payloads built for another OS/arch.
+5. Trigger it from system tests via RoutineControl `0xFF10`
+   (`diag.start_native_app(...)`); parameters are re-validated
+   server-side against your manifest. Add tests + inventory entry.
+6. New target OS/arch: add a toolchain file + preset under
+   `native_apps/cmake/toolchains/` and `CMakePresets.json`, and a
+   CI matrix entry. QNX already has a documented preset
+   (`qnx-arm64`, needs the SDP).
+
 ## Configuration changes
 
 `ecu/config/ecu_config.json` sections: `ecu` (identity → DIDs),

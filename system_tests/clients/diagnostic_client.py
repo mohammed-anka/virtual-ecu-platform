@@ -345,6 +345,54 @@ class DiagnosticClient:
         response = self.request(bytes([0x27, 0x02]) + struct.pack(">I", key))
         assert response == bytes([0x67, 0x02])
 
+    # -- native test apps (RoutineControl 0xFF10, DID 0xF104) --------
+    def native_apps(self) -> dict:
+        """DID 0xF104: platform + installed native apps and states."""
+        return self.read_did_json(0xF104)
+
+    def _native_app_routine(
+        self, subfunction: int, options: dict
+    ) -> dict:
+        request = (
+            bytes([0x31, subfunction])
+            + struct.pack(">H", 0xFF10)
+            + json.dumps(options).encode("utf-8")
+        )
+        response = self.request(request)
+        assert response[:2] == bytes([0x71, subfunction])
+        assert struct.unpack_from(">H", response, 2)[0] == 0xFF10
+        return json.loads(response[4:].decode("utf-8"))
+
+    def start_native_app(self, name: str, **parameters) -> dict:
+        """Start a native app (extended session + unlock required)."""
+        return self._native_app_routine(
+            0x01, {"app": name, **parameters}
+        )
+
+    def stop_native_app(self, name: str) -> dict:
+        return self._native_app_routine(0x02, {"app": name})
+
+    def native_app_status(self, name: str) -> dict:
+        """requestRoutineResults: state + last result JSON."""
+        return self._native_app_routine(0x03, {"app": name})
+
+    def wait_native_app(
+        self, name: str, timeout: float = 30.0
+    ) -> dict:
+        """Poll DID 0xF104 until the app leaves the running state."""
+        deadline = time.monotonic() + timeout
+        while True:
+            for app in self.native_apps()["apps"]:
+                if app["name"] == name:
+                    if app["state"] != "running":
+                        return app
+                    break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"native app {name} still running after {timeout}s"
+                )
+            time.sleep(0.2)
+
     def restart_application(self, name: str) -> dict:
         request = (
             bytes([0x31, 0x01])

@@ -24,9 +24,11 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/someip_sd/` | Service discovery (UDP 30490), TTL registry |
 | `ecu/diagnostic_manager/` | DoIP entity ISO 13400-2:2019 v0x03 (TCP+UDP 13400): identification, routing activation, alive check, ACK/NACK, UDS |
 | `ecu/dlt_manager/`, `ecu/health_manager/`, `ecu/persistency/` | Logging ring buffer; heartbeat watchdog; JSON KV store |
+| `ecu/native_app_manager/` | Supervises on-target native payloads: manifest/target check, caps, subprocess lifecycle, DID `0xF104` |
+| `native_apps/` | Native (C) test payloads executed ON the ECU (`cpu_burnout`), CMake presets linux-x86_64/linux-arm64/qnx-arm64, manifests |
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
-| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 42 tests |
+| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 51 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | CI: compile check → build image → boot ECU → pytest → artifacts |
 
@@ -39,6 +41,10 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 pip install -r system_tests/requirements.txt
 cd system_tests && pytest -v                    # vs Docker ECU
 cd system_tests && ECU_HOST=127.0.0.1 pytest -v # vs local ECU
+# native payloads locally (else native tests skip; CI requires them):
+cd native_apps && cmake --preset linux-x86_64 && cmake --build --preset linux-x86_64 \
+  && cmake --install build/linux-x86_64 --prefix build/linux-x86_64/dist
+ECU_NATIVE_APPS_DIR=$PWD/native_apps/build/linux-x86_64/dist python3 -m ecu.main
 python3 -m compileall -q ecu system_tests       # CI lint step
 ```
 
@@ -69,7 +75,15 @@ touched stateful behaviour (tests must be repeatable).
 6. **Boot order comes from the config dependency graph**, not from
    code order. New apps go in `ecu_config.json` + `ecu/main.py`
    wiring (see `docs/extending.md`).
-7. **Honest limitations:** simplifications (ECUReset doesn't reboot,
+7. **Native payloads are separate from product and tester code:**
+   `native_apps/` is on-target test software — never in `ecu/`,
+   never in `system_tests/`, never in a production image
+   (`INCLUDE_NATIVE_TEST_APPS=0`). Manifest `built_target` must
+   match the platform or start is refused; safety caps are enforced
+   in the binary AND server-side; start/stop need extended session
+   + SecurityAccess. In CI `ECU_REQUIRE_NATIVE_APPS=1` — native
+   tests must run there, skipping is only for local no-build runs.
+8. **Honest limitations:** simplifications (ECUReset doesn't reboot,
    toy seed/key, unicast-first SD, QEMU sketch, restart policies
    mostly metadata) are documented in
    `docs/architecture.md#limitations-and-stubs`. Never document a
@@ -87,6 +101,8 @@ touched stateful behaviour (tests must be repeatable).
   `ecu/diagnostic_manager/diagnostic_manager.py`
 - Log contexts/levels → `ecu/dlt_manager/`; retrieval DID `0xF102`
 - Heartbeats → `ecu/health_manager/`; DID `0xF103`
+- Native payloads → `native_apps/` + `ecu/native_app_manager/`;
+  RoutineControl `0xFF10`, DID `0xF104`, DLT context `NAPP`
 - Persisted keys (`cruise_target_kmh`, `odometer_km`) →
   `ecu/persistency/` + `ecu/someip/someip.py`
 - Test fixtures/env vars → `system_tests/conftest.py`
@@ -98,7 +114,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "42" wherever it appears: README, docs).
+  (and the count "51" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,
@@ -108,8 +124,10 @@ Documentation is part of the product. In the same change:
 ## Commit and CI notes
 
 - CI (`.github/workflows/system-tests.yml`) runs on push to `main`,
-  PRs, and manual dispatch: compile check, then image build + ECU
-  boot + pytest at `172.28.0.10`, uploading `test-report.xml`,
+  PRs, and manual dispatch: compile check, native-apps build matrix
+  (linux-x86_64 smoke + linux-arm64 cross/ELF check), then image
+  build (native payloads included) + ECU boot + pytest at
+  `172.28.0.10` with `ECU_REQUIRE_NATIVE_APPS=1`, uploading `test-report.xml`,
   `pytest-output.txt`, `ecu-logs.txt` as the `system-test-results`
   artifact; teardown always runs. A red CI usually means the ECU
   didn't boot (check `ecu-logs.txt`) or a wire-format change broke a

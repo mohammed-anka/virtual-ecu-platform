@@ -9,6 +9,10 @@ on a vehicle network:
     ECU_SOMEIP_PORT SOME/IP service  (default 30501/udp)
     ECU_SD_PORT     SOME/IP-SD       (default 30490/udp)
     ECU_WAIT_TIMEOUT  seconds to wait for the ECU to boot (default 60)
+    ECU_REQUIRE_NATIVE_APPS
+                      "1" makes missing/incompatible native apps a
+                      failure instead of a skip (set in CI, where the
+                      image is built with native apps included)
 
 In CI the GitHub Actions workflow starts the ECU image with
 docker compose and then runs pytest with ECU_HOST=172.28.0.10.
@@ -92,3 +96,38 @@ def sd(ecu_host: str, sd_port: int):
     client = SdClient(ecu_host, sd_port)
     yield client
     client.close()
+
+
+@pytest.fixture()
+def native_cpu_burnout(diag):
+    """cpu_burnout app info from DID 0xF104.
+
+    Locally (no Docker image / native build) the app may be absent:
+    skip with instructions. In CI ECU_REQUIRE_NATIVE_APPS=1 turns
+    absence or an incompatible target into a hard failure, so the
+    native path can never silently stop being tested.
+    """
+    status = diag.native_apps()
+    app = next(
+        (a for a in status["apps"] if a["name"] == "cpu_burnout"), None
+    )
+    problem = None
+    if app is None:
+        problem = (
+            "cpu_burnout not installed on the ECU "
+            f"(apps_dir={status.get('apps_dir')!r}); build it with "
+            "`cmake --preset linux-x86_64` in native_apps/, install "
+            "to dist/, and start the ECU with "
+            "ECU_NATIVE_APPS_DIR=native_apps/build/linux-x86_64/dist "
+            "(see docs/getting-started.md)"
+        )
+    elif not app["compatible"]:
+        problem = (
+            f"cpu_burnout built for {app['built_target']} but ECU "
+            f"platform is {status['platform']}"
+        )
+    if problem:
+        if os.environ.get("ECU_REQUIRE_NATIVE_APPS") == "1":
+            pytest.fail(problem)
+        pytest.skip(problem)
+    return app

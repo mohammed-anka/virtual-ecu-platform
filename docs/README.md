@@ -67,17 +67,23 @@ virtual-ecu-platform/
 │   ├── diagnostic_manager/     DoIP entity ISO 13400-2:2019 (TCP+UDP 13400)
 │   ├── dlt_manager/            log contexts/levels/ring buffer
 │   ├── health_manager/         heartbeat watchdog
+│   ├── native_app_manager/     supervises on-target native test payloads
 │   ├── persistency/            JSON key-value store
 │   └── udp.py                  UDP send helper (sandbox fallback)
 ├── image/                      executable Linux virtual image
-│   ├── Dockerfile              python:3.12-slim + ecu/ (non-root)
+│   ├── Dockerfile              multi-stage: native builder + python:3.12-slim runtime
 │   ├── docker-compose.yml      fixed IP 172.28.0.10 on 172.28.0.0/24
 │   ├── run_ecu.sh              start/stop helper (docker / --local)
 │   └── qemu/README.md          QEMU sketch (unsupported)
 ├── system_tests/               pytest black-box system tests
 │   ├── conftest.py             env config + fixtures + wait-for-Running
 │   ├── clients/                independent diagnostic/SOME/IP/SD clients
-│   └── tests/                  42 tests in 3 files
+│   └── tests/                  51 tests in 4 files
+├── native_apps/                on-target native (C) test payloads
+│   ├── cpu_burnout/            CPU load generator + manifest
+│   ├── common/                 portable C helpers (timing/affinity/JSON)
+│   ├── cmake/toolchains/       linux-x86_64, linux-arm64, qnx-arm64
+│   └── CMakePresets.json       one preset per target
 ├── docs/                       this documentation
 ├── .github/workflows/
 │   └── system-tests.yml        CI: build image → boot ECU → pytest
@@ -101,7 +107,9 @@ flowchart LR
         APP["VehicleService<br/>UDP 30501"]
         SD["SOME/IP-SD<br/>UDP 30490"]
         PLAT["Execution / State / Health<br/>DLT / Persistency"]
+        NAPP["Native App Manager<br/>cpu_burnout payload"]
         DM --- PLAT
+        DM --- NAPP
         APP --- PLAT
         SD --- APP
     end

@@ -1,24 +1,67 @@
 # Virtual ECU image — the executable Linux virtual image for the ECU.
 # Build from the repository root:
 #   docker build -f image/Dockerfile -t virtual-ecu:latest .
+#
+# Native on-target test apps (native_apps/, e.g. cpu_burnout) are
+# compiled in a builder stage for the image architecture and copied
+# into the runtime image at /opt/ecu/native_apps/ when
+# INCLUDE_NATIVE_TEST_APPS=1 (default for this TEST platform image).
+# A production image would build with INCLUDE_NATIVE_TEST_APPS=0 so
+# no test payloads ship. TARGETARCH is set automatically by BuildKit
+# (amd64/arm64); the preset mapping is amd64->linux-x86_64,
+# arm64->linux-arm64.
+
+# ---- builder: compile native test apps for the target arch --------
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS native-builder
+ARG TARGETARCH
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        cmake make gcc libc6-dev python3 \
+        $( [ "$TARGETARCH" = "arm64" ] && echo gcc-aarch64-linux-gnu libc6-dev-arm64-cross ) \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY native_apps/ ./native_apps/
+RUN case "$TARGETARCH" in \
+      amd64) PRESET=linux-x86_64 ;; \
+      arm64) PRESET=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && cmake -S native_apps --preset "$PRESET" \
+    && cmake --build "native_apps/build/$PRESET" \
+    && cmake --install "native_apps/build/$PRESET" \
+         --prefix "/opt/native-apps-dist" \
+    && find /opt/native-apps-dist -type f
+
+# ---- runtime: ECU software -----------------------------------------
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="Virtual ECU"
 LABEL org.opencontainers.image.description="AUTOSAR Adaptive flavoured virtual ECU: execution/state/health managers, SOME/IP + SD, UDS diagnostics, DLT logging"
 
+ARG INCLUDE_NATIVE_TEST_APPS=1
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ECU_BIND_HOST=0.0.0.0 \
     ECU_ADVERTISED_HOST=172.28.0.10 \
-    ECU_PERSISTENCY_PATH=/var/lib/virtual-ecu/persistency.json
+    ECU_PERSISTENCY_PATH=/var/lib/virtual-ecu/persistency.json \
+    ECU_NATIVE_APPS_DIR=/opt/ecu/native_apps
 
 WORKDIR /opt/ecu
 
 # ECU software is stdlib-only, so no pip install is needed.
 COPY ecu/ ./ecu/
 
+# Native test payloads (test image only; see header comment).
+COPY --from=native-builder /opt/native-apps-dist/ /tmp/native-apps-dist/
+RUN if [ "$INCLUDE_NATIVE_TEST_APPS" = "1" ]; then \
+      mkdir -p /opt/ecu/native_apps \
+      && cp -r /tmp/native-apps-dist/. /opt/ecu/native_apps/; \
+    fi \
+    && rm -rf /tmp/native-apps-dist
+
 RUN useradd --system --home /opt/ecu ecu \
-    && mkdir -p /var/lib/virtual-ecu \
+    && mkdir -p /var/lib/virtual-ecu /opt/ecu/native_apps \
     && chown -R ecu:ecu /opt/ecu /var/lib/virtual-ecu
 USER ecu
 

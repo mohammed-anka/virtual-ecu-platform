@@ -37,6 +37,7 @@ flowchart TB
             DLT["DLT Manager"]
             HM["Health Manager"]
             PE["Persistency"]
+            NAM["Native App Manager"]
         end
         subgraph Runtime["Runtime"]
             MAIN["ecu/main.py<br/>VirtualEcu boot/shutdown"]
@@ -52,6 +53,8 @@ flowchart TB
         DM --> EM
         DM --> DLT
         DM --> HM
+        DM --> NAM
+        NAM --> HM
     end
     NET["Ethernet: 172.28.0.10<br/>TCP+UDP 13400 · UDP 30501 · UDP 30490"]
     Image --- NET
@@ -66,6 +69,14 @@ flowchart TB
 3. **Applications** — currently one: VehicleService, a SOME/IP
    service with a tiny vehicle simulation (speed, cruise target,
    odometer).
+3b. **Native test payloads** — `native_apps/` holds low-level C
+   test applications (e.g. `cpu_burnout`) that execute *on* the ECU.
+   They are not product software and not tester code: compiled per
+   target (CMake presets linux-x86_64 / linux-arm64 / qnx-arm64),
+   packaged with a target-stamped `manifest.json`, copied into test
+   images at `/opt/ecu/native_apps/`, and supervised by the Native
+   App Manager. Testers trigger them via RoutineControl `0xFF10`
+   and read results via DID `0xF104`.
 4. **Image** — the Dockerfile copies `ecu/` onto a minimal Debian +
    Python base; docker-compose puts the container on a dedicated
    bridge network with a fixed IP, simulating an ECU on a vehicle
@@ -85,6 +96,7 @@ flowchart TB
 | Diagnostic Manager | DoIP entity (ISO 13400-2:2019) on TCP+UDP 13400: vehicle identification/announcement, routing activation, alive check, entity status/power mode, diagnostic ACK/NACK; UDS sessions, reset, DID reads, SecurityAccess, RoutineControl app restart, TesterPresent; per-connection routing + tester session state | `ecu/diagnostic_manager/diagnostic_manager.py` |
 | DLT Manager | Timestamped log records with context + level, 1000-record ring buffer, console echo, query API | `ecu/dlt_manager/dlt_manager.py` |
 | Health Manager | Heartbeat supervision with deadlines; watchdog thread flags misses to DLT | `ecu/health_manager/health_manager.py` |
+| Native App Manager | Discovers installed native test payloads (`ECU_NATIVE_APPS_DIR`), validates manifest `built_target` vs platform os/arch, enforces parameter caps, runs payloads as supervised subprocesses (timeout/kill, result JSON capture, DLT `NAPP`, health heartbeat `native:<app>`) | `ecu/native_app_manager/native_app_manager.py` |
 | Persistency | Atomic JSON key-value store surviving restarts (cruise target, odometer) | `ecu/persistency/persistency.py` |
 | UDP helper | `send_datagram` with a connected-socket fallback for sandboxes that block unconnected `sendto` | `ecu/udp.py` |
 
@@ -106,14 +118,17 @@ flowchart TD
     SD --> SM
     APP["someip_application<br/>on_failure"] --> SD
     APP --> PE
+    NAM["native_app_manager<br/>on_failure"] --> DLT
+    NAM --> HM
     DM["diagnostic_manager<br/>on_failure"] --> SM
     DM --> DLT
+    DM --> NAM
 ```
 
 Resulting start order (one valid topological order, and the one the
 code produces): `dlt_manager`, `persistency`, `state_manager`,
-`health_manager`, `someip_sd`, `someip_application`,
-`diagnostic_manager`. Shutdown is the exact reverse. A dependency
+`health_manager`, `native_app_manager`, `someip_sd`,
+`someip_application`, `diagnostic_manager`. Shutdown is the exact reverse. A dependency
 cycle or unknown dependency raises `ValueError` at start time.
 Note the restart policies are declarative metadata today: the
 Execution Manager enforces only `never` (restart requests are

@@ -187,6 +187,7 @@ UDS positive response SID = request SID + `0x40`. Negative response:
 | `0x22` | ReadDataByIdentifier | `22 <DID hi> <DID lo>` (one DID) | `62 <DID> <data>` | See DID table |
 | `0x27` | SecurityAccess | `27 01` seed / `27 02 <key:4>` | `67 01 <seed:4>` / `67 02` | Seed 0 means already unlocked |
 | `0x31` | RoutineControl | `31 01 FF01 <app name UTF-8>` | `71 01 FF01 <app-info JSON>` | Extended session + unlock required |
+| `0x31` | RoutineControl (native apps) | `31 <sub> FF10 <JSON options>` sub: `01` start, `02` stop, `03` results; options e.g. `{"app":"cpu_burnout","duration_sec":2,"threads":1,"intensity_percent":50}` | `71 <sub> FF10 <app-info JSON>` | Start/stop: extended session + unlock. Caps enforced server-side (duration 1–60, threads 1–64, intensity 1–100). Unknown app/params → NRC `0x31`; incompatible target / already running / not running → `0x22`; malformed JSON → `0x13` |
 | `0x3E` | TesterPresent | `3E 00` (`3E 80` suppresses response) | `7E 00` | |
 
 SecurityAccess algorithm (documented, deliberately simple):
@@ -204,6 +205,7 @@ request; a wrong key consumes the seed.
 | `0xF100` | ECU state + history | JSON `{"state": "Running", "history": ["Off","Startup","Running"]}` |
 | `0xF101` | Application list | JSON `{"applications": [{name, state, dependencies, restart_policy, restart_count, uptime_s, last_error}, …]}` in start order |
 | `0xF102` | Recent DLT logs | JSON `{"logs": [{timestamp_s, context, level, message}, …]}`, latest 50 |
+| `0xF104` | Native test apps | JSON `{"platform": {os, arch}, "apps_dir": …, "apps": [{name, version, built_target, compatible, state, parameters, result, exit_code, run_count, last_error}, …]}` |
 | `0xF103` | Health status | JSON `{"health": {"someip_application": {healthy, age_s, deadline_s}}}` |
 
 ### Negative Response Codes
@@ -211,8 +213,9 @@ request; a wrong key consumes the seed.
 | NRC | Name | Sent when |
 | --- | --- | --- |
 | `0x11` | serviceNotSupported | unknown SID |
+| `0x13` | incorrectMessageLengthOrInvalidFormat | malformed native-app routine JSON options |
 | `0x12` | subFunctionNotSupported | bad session subfunction; reset type ≠ `0x01`; security subfunction ∉ {01,02}; routine subfunction ≠ `0x01`; missing subfunction byte |
-| `0x22` | conditionsNotCorrect | RoutineControl outside extended session |
+| `0x22` | conditionsNotCorrect | RoutineControl outside extended session; native app incompatible target / already running / not running |
 | `0x24` | requestSequenceError | send-key without a pending seed |
 | `0x31` | requestOutOfRange | unknown DID; short DID request; unknown routine; unknown/`never`-policy app restart; empty app name |
 | `0x33` | securityAccessDenied | RoutineControl while security locked |
@@ -228,5 +231,5 @@ read DID `0xF102` to get the latest 50 records as JSON (fields in
 the DID table above), or read the container console
 (`docker compose -f image/docker-compose.yml logs ecu`), where every
 record is echoed as `[   12.345] CONTEXT LEVEL   message`.
-Contexts: `BOOT`, `EMGR`, `STAT`, `SOME`, `SD`, `DIAG`, `HLTH`,
+Contexts: `BOOT`, `EMGR`, `STAT`, `SOME`, `SD`, `DIAG`, `HLTH`, `NAPP`,
 `PERS`, `DLT`. Levels: FATAL, ERROR, WARN, INFO, DEBUG, VERBOSE.

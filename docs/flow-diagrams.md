@@ -167,13 +167,15 @@ Workflow: `.github/workflows/system-tests.yml`, triggered on push to
 ```mermaid
 flowchart TD
     A["push / PR / manual run"] --> B["Job: Lint & compile check<br/>compileall ecu + system_tests, validate config JSON"]
+    A --> N["Job: Native apps build (matrix)<br/>linux-x86_64 compile + smoke, linux-arm64 cross + ELF check"]
     B --> C["Job: System tests against virtual ECU"]
-    C --> D["docker build -f image/Dockerfile"]
+    N --> C
+    C --> D["docker build -f image/Dockerfile<br/>INCLUDE_NATIVE_TEST_APPS=1"]
     D --> E["docker compose up -d<br/>ECU at 172.28.0.10"]
     E --> F{"TCP 13400 reachable?<br/>poll up to 60 s"}
     F -- no --> G["dump ECU logs, fail job"]
     F -- yes --> H["pip install pytest"]
-    H --> I["pytest -v in system_tests/<br/>ECU_HOST=172.28.0.10"]
+    H --> I["pytest -v in system_tests/<br/>ECU_HOST=172.28.0.10, ECU_REQUIRE_NATIVE_APPS=1"]
     I --> J["collect ECU logs"]
     J --> K["upload artifacts:<br/>test-report.xml, pytest-output.txt, ecu-logs.txt"]
     K --> L["docker compose down -v (always)"]
@@ -191,7 +193,7 @@ flowchart TD
     B["./image/run_ecu.sh --local<br/>(process, 127.0.0.1)"] --> D["ECU_HOST=127.0.0.1 pytest -v"]
     C --> E["ecu_ready fixture: TesterPresent +<br/>DID F100 == Running (60 s timeout)"]
     D --> E
-    E --> F["42 tests: platform / diagnostics / SOME/IP+SD"]
+    E --> F["51 tests: platform / diagnostics / SOME/IP+SD / native"]
     F --> G["./image/run_ecu.sh --down<br/>or Ctrl-C"]
 ```
 
