@@ -28,7 +28,7 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `native_apps/` | Native (C) test payloads executed ON the ECU (`cpu_burnout`), CMake presets linux-x86_64/linux-arm64/qnx-arm64, manifests |
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), run script, QEMU sketch |
-| `system_tests/` | pytest framework; `clients/` independent protocol clients; `tests/` 51 tests |
+| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 62 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | CI: compile check → build image → boot ECU → pytest → artifacts |
 
@@ -41,6 +41,10 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 pip install -r system_tests/requirements.txt
 cd system_tests && pytest -v                    # vs Docker ECU
 cd system_tests && ECU_HOST=127.0.0.1 pytest -v # vs local ECU
+cd system_tests && pytest --ecu-target=local -v # framework spawns ECU
+cd system_tests && pytest --ecu-target=docker -v # framework compose up/down
+cd system_tests && pytest -m offline -v          # framework tests, no ECU
+cd system_tests && python3 -m framework plan --target local
 # native payloads locally (else native tests skip; CI requires them):
 cd native_apps && cmake --preset linux-x86_64 && cmake --build --preset linux-x86_64 \
   && cmake --install build/linux-x86_64 --prefix build/linux-x86_64/dist
@@ -66,6 +70,13 @@ touched stateful behaviour (tests must be repeatable).
 3. **Test clients must not import `ecu/` code.** `system_tests/
    clients/` re-implements protocols from `docs/protocols.md` so
    wire-format bugs cannot cancel out. Mirror constants by hand.
+   The ITF-style `system_tests/framework/` (target profiles,
+   capability gating, DLT capture, evidence, CLI) is also
+   test-side only; spawning the ECU process for the `local`
+   profile is lifecycle management, not a code import. Default
+   profile stays `external` (CI owns the Docker ECU); tests
+   declare capabilities with `requires_capability`, never
+   addresses or lifecycle details.
 4. **Black-box tests only:** assert on network behaviour (responses,
    NRCs, return codes, DID JSON), never on ECU internals; use the
    `diag`/`someip`/`sd` fixtures and env config, no hard-coded
@@ -113,6 +124,9 @@ touched stateful behaviour (tests must be repeatable).
 - Persisted keys (`cruise_target_kmh`, `odometer_km`) →
   `ecu/persistency/` + `ecu/someip/someip.py`
 - Test fixtures/env vars → `system_tests/conftest.py`
+- Target profiles/capabilities/evidence → `system_tests/framework/`
+  (`targets.py`, `logs.py`, `evidence.py`, `cli.py`); ITF mapping
+  and roadmap → `docs/testing.md`
 
 ## Keeping docs in sync (required)
 
@@ -121,7 +135,7 @@ Documentation is part of the product. In the same change:
 - Behaviour/protocol change → update `docs/protocols.md` and the
   affected component/state/flow doc.
 - New/removed test → update the inventory in `docs/testing.md`
-  (and the count "51" wherever it appears: README, docs).
+  (and the count "62" wherever it appears: README, docs).
 - New component/app/service/DID → `docs/components.md`,
   `docs/architecture.md`, `docs/extending.md` as applicable.
 - Addressing/port/config change → `docs/architecture.md`,

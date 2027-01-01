@@ -14,7 +14,12 @@ from clients.someip_client import (
     SERVICE_ID,
 )
 
-pytestmark = [pytest.mark.someip, pytest.mark.sd]
+pytestmark = [
+    pytest.mark.someip,
+    pytest.mark.sd,
+    pytest.mark.requires_capability("someip", "sd"),
+    pytest.mark.test_properties(test_type="integration"),
+]
 
 
 def test_sd_find_service_returns_offer(sd):

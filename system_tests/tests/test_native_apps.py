@@ -14,7 +14,11 @@ import pytest
 
 from clients.diagnostic_client import NegativeResponse
 
-pytestmark = pytest.mark.native
+pytestmark = [
+    pytest.mark.native,
+    pytest.mark.requires_capability("diagnostics", "native_apps"),
+    pytest.mark.test_properties(test_type="integration"),
+]
 
 
 def _unlock(diag):

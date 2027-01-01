@@ -17,7 +17,11 @@ from clients.diagnostic_client import (
     udp_request,
 )
 
-pytestmark = pytest.mark.diagnostics
+pytestmark = [
+    pytest.mark.diagnostics,
+    pytest.mark.requires_capability("diagnostics"),
+    pytest.mark.test_properties(test_type="integration"),
+]
 
 
 def test_doip_protocol_version_is_iso_13400_2019(ecu_host, diag_port):
