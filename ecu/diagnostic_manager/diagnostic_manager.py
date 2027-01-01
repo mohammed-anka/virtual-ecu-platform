@@ -36,7 +36,8 @@ UDS services (ISO 14229 subset, unchanged):
 
     0x10 DiagnosticSessionControl   0x01 default / 0x02 programming /
                                     0x03 extended
-    0x11 ECUReset                   0x01 hard reset (session + state)
+    0x11 ECUReset                   0x01 hard reset: functional apps
+                                    restart, boot count increments
     0x22 ReadDataByIdentifier       VIN, versions, ECU state, app list,
                                     recent DLT logs, health status
     0x27 SecurityAccess             seed/key (level 0x01/0x02)
@@ -147,6 +148,7 @@ DID_APPLICATION_LIST = 0xF101
 DID_DLT_LOGS = 0xF102
 DID_HEALTH_STATUS = 0xF103
 DID_NATIVE_APPS = 0xF104
+DID_NETWORK_MANAGEMENT = 0xF105
 
 ROUTINE_RESTART_APPLICATION = 0xFF01
 ROUTINE_NATIVE_APP = 0xFF10
@@ -245,6 +247,9 @@ class DiagnosticManager:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._udp_thread: threading.Thread | None = None
+        self._network_manager = None
+        self._restart_callback = None
+        self._ecu_info = None
         self._clients: list[socket.socket] = []
         self._clients_lock = threading.Lock()
 
@@ -255,6 +260,15 @@ class DiagnosticManager:
 
     def bind_native_app_manager(self, native_app_manager) -> None:
         self._native_apps = native_app_manager
+
+    def bind_network_manager(self, network_manager) -> None:
+        self._network_manager = network_manager
+
+    def bind_restart_callback(self, callback) -> None:
+        self._restart_callback = callback
+
+    def bind_ecu_info(self, provider) -> None:
+        self._ecu_info = provider
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -762,7 +776,12 @@ class DiagnosticManager:
         session.session = SESSION_DEFAULT
         session.security_unlocked = False
         session.pending_seed = None
-        self._log("ECU reset requested by tester")
+        self._log("ECU reset requested by tester (11 01): restarting")
+        if self._restart_callback is not None:
+            # Positive response goes out first; restart right after.
+            timer = threading.Timer(0.2, self._restart_callback)
+            timer.daemon = True
+            timer.start()
         return bytes([0x51, 0x01])
 
     def _read_did(self, session: _TesterSession, request: bytes) -> bytes:
@@ -793,8 +812,9 @@ class DiagnosticManager:
             history = (
                 self._state_manager.history if self._state_manager else []
             )
+            info = self._ecu_info() if self._ecu_info else {}
             return json.dumps(
-                {"state": state, "history": history}
+                {"state": state, "history": history, **info}
             ).encode("utf-8")
         if did == DID_APPLICATION_LIST:
             apps = (
@@ -814,6 +834,13 @@ class DiagnosticManager:
                 self._native_apps.status()
                 if self._native_apps
                 else {"platform": {}, "apps": []}
+            )
+            return json.dumps(status).encode("utf-8")
+        if did == DID_NETWORK_MANAGEMENT:
+            status = (
+                self._network_manager.status()
+                if self._network_manager
+                else {"nm_state": "Unknown"}
             )
             return json.dumps(status).encode("utf-8")
         return None

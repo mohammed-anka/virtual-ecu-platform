@@ -19,6 +19,7 @@ class EcuState(Enum):
     RUNNING = "Running"
     UPDATE = "Update"
     SHUTDOWN = "Shutdown"
+    SLEEP = "Sleep"
 
 
 ALLOWED_TRANSITIONS: dict[EcuState, set[EcuState]] = {
@@ -26,7 +27,8 @@ ALLOWED_TRANSITIONS: dict[EcuState, set[EcuState]] = {
     EcuState.STARTUP: {EcuState.RUNNING, EcuState.SHUTDOWN},
     EcuState.RUNNING: {EcuState.UPDATE, EcuState.SHUTDOWN},
     EcuState.UPDATE: {EcuState.RUNNING, EcuState.SHUTDOWN},
-    EcuState.SHUTDOWN: {EcuState.OFF},
+    EcuState.SHUTDOWN: {EcuState.OFF, EcuState.SLEEP, EcuState.STARTUP},
+    EcuState.SLEEP: {EcuState.STARTUP, EcuState.OFF},
 }
 
 
@@ -46,8 +48,11 @@ class StateManager:
         self.transition(EcuState.STARTUP)
 
     def stop(self) -> None:
-        if self._state is not EcuState.OFF:
-            self.transition(EcuState.SHUTDOWN)
+        if self._state is EcuState.SLEEP:
+            self.transition(EcuState.OFF)
+        elif self._state is not EcuState.OFF:
+            if self._state is not EcuState.SHUTDOWN:
+                self.transition(EcuState.SHUTDOWN)
             self.transition(EcuState.OFF)
 
     @property

@@ -88,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"docker: {'ok' if docker_ok else 'MISSING'}")
             ok &= docker_ok
         try:
-            state = EcuTarget(config).probe()
+            target = EcuTarget(config)
+            target.nm().send_valid()  # wake if asleep
+            state = target.wait_ready(timeout=10)
             print(f"ecu probe: Running ({state})")
         except Exception as exc:  # noqa: BLE001
             print(f"ecu probe: not reachable ({exc})")

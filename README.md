@@ -41,7 +41,7 @@ against it.
 | `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
 | `ecu/main.py` | Boot: state → execution manager → offer services → Running |
 | `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
-| `system_tests/` | ITF-style pytest framework (66 tests: target profiles, capability gating, evidence) + independent protocol clients |
+| `system_tests/` | ITF-style pytest framework (77 tests: target profiles, capability gating, evidence) + independent protocol clients |
 | `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
 | `docs/` | Full documentation: architecture, diagrams, protocols, testing, extending |
 
@@ -58,6 +58,8 @@ dedicated docker bridge network (`172.28.0.0/24`).
 | DoIP diagnostics | `172.28.0.10:13400/tcp+udp` | Plain ISO 13400-2:2019 DoIP (no TLS, by design): UDP identification, TCP routing activation, UDS (0x10, 0x11, 0x22, 0x27, 0x31, 0x3E), ECU addr `0x0001` |
 | SOME/IP | `172.28.0.10:30501/udp` | VehicleService `0x1234` method calls + events |
 | SOME/IP-SD | `172.28.0.10:30490/udp` | OfferService / FindService / SubscribeEventgroup |
+| NM3 network management | `172.28.0.10:30502/udp` | Valid payload `4E4D3301` keeps ECU awake; loss/invalid -> Sleep after 2 s debounce (bus-sleep 5 s); valid payload wakes |
+| SSH debugging | `172.28.0.10:22/tcp` | Key-only root SSH (repo debug key, password auth disabled; `INCLUDE_SSH_DEBUG=0` for production) |
 
 ## Quickstart
 
@@ -128,7 +130,8 @@ notifies eventgroup-1 subscribers.
 Sessions (default/extended/programming), ECUReset, ReadDataByIdentifier
 (VIN `0xF190`, SW version `0xF189`, ECU state `0xF100`, application
 list `0xF101`, DLT logs `0xF102`, health `0xF103`, native apps
-`0xF104`), SecurityAccess seed/key, TesterPresent, RoutineControl
+`0xF104`, network management `0xF105`); ECUReset `11 01` really
+restarts the ECU (boot count in DID `0xF100`), SecurityAccess seed/key, TesterPresent, RoutineControl
 `0xFF01` to restart an application by name and `0xFF10` to
 start/stop on-target native test apps (both extended session +
 security unlock, parameter caps enforced server-side). Negative

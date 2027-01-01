@@ -6,7 +6,14 @@ Target profiles + capability gating (``targets``), DLT log capture
 S-CORE ITF.  See docs/testing.md for the feature mapping.
 """
 
+from framework.config import EcuConfig
+from framework.diagnostic_manager import (
+    DiagnosticManager,
+    DiagnosticResponse,
+)
 from framework.evidence import EvidenceRecorder, TestRecord
+from framework.nm_manager import NmManager
+from framework.ssh_manager import SshManager, SshResult
 from framework.logs import DltLogCapture, filter_logs
 from framework.targets import (
     PROFILES,
@@ -19,6 +26,12 @@ from framework.targets import (
 
 __all__ = [
     "PROFILES",
+    "DiagnosticManager",
+    "DiagnosticResponse",
+    "EcuConfig",
+    "NmManager",
+    "SshManager",
+    "SshResult",
     "CapabilityUnavailable",
     "DltLogCapture",
     "EcuTarget",

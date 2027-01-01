@@ -1,6 +1,6 @@
 # ECU System Tests
 
-Black-box system tests for the virtual ECU (66 tests). The tests talk
+Black-box system tests for the virtual ECU (77 tests). The tests talk
 to the ECU over ethernet/IP only — plain DoIP diagnostics (TCP+UDP,
 ISO 13400-2:2019, no TLS by design), SOME/IP (UDP) and SOME/IP-SD
 (UDP) — using test-side clients in `clients/` that implement the wire
@@ -77,12 +77,15 @@ Evidence lands in `itf-run/evidence.json` + `evidence.html`
 ## Layout
 
 - `conftest.py` — pytest adapter: options, capability gating, fixtures, evidence
-- `framework/` — ITF-style core: target profiles/lifecycle, DLT capture, evidence, CLI
+- `framework/` — ITF-style core: target profiles/lifecycle, DLT capture, evidence, CLI, plus `EcuConfig`, Paramiko `SshManager`, `DiagnosticManager`, NM3 `NmManager` (session keep-alive keeps ECU awake)
 - `clients/` — diagnostic / SOME/IP / SD test clients
 - `tests/test_platform.py` — boot state, execution manager, DLT, health
 - `tests/test_diagnostics.py` — DoIP identification/routing/alive check/ACK-NACK, UDS services, security access, NRCs
 - `tests/test_someip_and_sd.py` — discovery, method calls, events
 - `tests/test_native_apps.py` — on-target `cpu_burnout` via RoutineControl `0xFF10` / DID `0xF104`
+- `tests/test_ssh.py` — key-only root SSH via Paramiko
+- `tests/test_network_management.py` — NM3 sleep/wake (invalid/stopped keep-alive)
 - `tests/test_framework.py` — framework profiles/gating/evidence (mostly offline)
+- `keys/ecu_debug_ed25519` — SSH debug private key (virtual ECU only)
 
 Select subsets with markers, e.g. `pytest -m diagnostics`.

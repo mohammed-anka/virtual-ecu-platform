@@ -39,8 +39,12 @@ LABEL org.opencontainers.image.title="Virtual ECU"
 LABEL org.opencontainers.image.description="AUTOSAR Adaptive flavoured virtual ECU: execution/state/health managers, SOME/IP + SD, UDS diagnostics, DLT logging"
 
 ARG INCLUDE_NATIVE_TEST_APPS=1
+# SSH debugging access with the repository debug key (key-only,
+# root). Test/debug image only: INCLUDE_SSH_DEBUG=0 for production.
+ARG INCLUDE_SSH_DEBUG=1
 
-ENV PYTHONUNBUFFERED=1 \
+ENV ECU_SSH_DEBUG=${INCLUDE_SSH_DEBUG} \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ECU_BIND_HOST=0.0.0.0 \
     ECU_ADVERTISED_HOST=172.28.0.10 \
@@ -51,6 +55,14 @@ WORKDIR /opt/ecu
 
 # ECU software is stdlib-only, so no pip install is needed.
 COPY ecu/ ./ecu/
+COPY image/ssh/ ./ssh/
+COPY image/entrypoint.sh ./entrypoint.sh
+RUN chmod +x ./entrypoint.sh \
+    && if [ "$INCLUDE_SSH_DEBUG" = "1" ]; then \
+         apt-get update \
+         && apt-get install -y --no-install-recommends openssh-server \
+         && rm -rf /var/lib/apt/lists/*; \
+       fi
 
 # Native test payloads (test image only; see header comment).
 COPY --from=native-builder /opt/native-apps-dist/ /tmp/native-apps-dist/
@@ -63,15 +75,19 @@ RUN if [ "$INCLUDE_NATIVE_TEST_APPS" = "1" ]; then \
 RUN useradd --system --home /opt/ecu ecu \
     && mkdir -p /var/lib/virtual-ecu /opt/ecu/native_apps \
     && chown -R ecu:ecu /opt/ecu /var/lib/virtual-ecu
-USER ecu
+# Entrypoint runs as root only to start sshd; ECU runs as ecu user.
+USER root
 
 VOLUME ["/var/lib/virtual-ecu"]
 
-# 13400 tcp+udp DoIP diagnostics (ISO 13400-2:2019), 30501/udp SOME/IP,
-# 30490/udp SOME/IP-SD
-EXPOSE 13400/tcp 13400/udp 30501/udp 30490/udp
+# 22/tcp SSH (key-only root debugging), 13400 tcp+udp DoIP
+# diagnostics (ISO 13400-2:2019), 30501/udp SOME/IP,
+# 30490/udp SOME/IP-SD, 30502/udp NM3 network management
+EXPOSE 22/tcp 13400/tcp 13400/udp 30501/udp 30490/udp 30502/udp
 
+# Healthy when NM answers status (awake or asleep: a sleeping ECU
+# is a valid state, diagnostics are intentionally down then).
 HEALTHCHECK --interval=2s --timeout=2s --start-period=3s --retries=10 \
-    CMD python3 -c "import socket; s=socket.create_connection(('127.0.0.1',13400),1); s.close()" || exit 1
+    CMD python3 -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(1); s.sendto(bytes.fromhex('4E4D3302'),('127.0.0.1',30502)); s.recvfrom(64)" || exit 1
 
-ENTRYPOINT ["python3", "-m", "ecu.main"]
+ENTRYPOINT ["/opt/ecu/entrypoint.sh"]

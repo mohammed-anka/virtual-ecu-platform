@@ -186,7 +186,7 @@ UDS positive response SID = request SID + `0x40`. Negative response:
 | SID | Service | Request | Positive response | Notes |
 | --- | --- | --- | --- | --- |
 | `0x10` | DiagnosticSessionControl | `10 <sub>` sub: `01` default, `02` programming, `03` extended; `0x80` bit suppresses response | `50 <sub> <P2=0x0032> <P2*=0x01F4>` (50 ms / 500×10 ms) | Entering default locks security |
-| `0x11` | ECUReset | `11 01` hard reset | `51 01` | Resets session + security only; ECU keeps running |
+| `0x11` | ECUReset | `11 01` hard reset | `51 01` | Positive response first, then the ECU really restarts: functional apps cycle, session/security reset, boot count (DID `0xF100`) increments |
 | `0x22` | ReadDataByIdentifier | `22 <DID hi> <DID lo>` (one DID) | `62 <DID> <data>` | See DID table |
 | `0x27` | SecurityAccess | `27 01` seed / `27 02 <key:4>` | `67 01 <seed:4>` / `67 02` | Seed 0 means already unlocked |
 | `0x31` | RoutineControl | `31 01 FF01 <app name UTF-8>` | `71 01 FF01 <app-info JSON>` | Extended session + unlock required |
@@ -205,10 +205,11 @@ request; a wrong key consumes the seed.
 | `0xF189` | Software version | ASCII (e.g. `1.4.0`) |
 | `0xF191` | Hardware version | ASCII (e.g. `HW-A2`) |
 | `0xF18C` | Serial number | ASCII |
-| `0xF100` | ECU state + history | JSON `{"state": "Running", "history": ["Off","Startup","Running"]}` |
+| `0xF100` | ECU state + history | JSON `{"state": "Running", "history": [...], "boot_count": 1, "uptime_s": …}` |
 | `0xF101` | Application list | JSON `{"applications": [{name, state, dependencies, restart_policy, restart_count, uptime_s, last_error}, …]}` in start order |
 | `0xF102` | Recent DLT logs | JSON `{"logs": [{timestamp_s, context, level, message}, …]}`, latest 50 |
 | `0xF104` | Native test apps | JSON `{"platform": {os, arch}, "apps_dir": …, "apps": [{name, version, built_target, compatible, state, parameters, result, exit_code, run_count, last_error}, …]}` |
+| `0xF105` | Network management | JSON `{"nm_state": "Awake", "debounce_s": 2.0, "bus_sleep_timeout_s": 5.0, "valid_payloads": ["4E4D3301"], …}` |
 | `0xF103` | Health status | JSON `{"health": {"someip_application": {healthy, age_s, deadline_s}}}` |
 
 ### Negative Response Codes
@@ -236,3 +237,36 @@ the DID table above), or read the container console
 record is echoed as `[   12.345] CONTEXT LEVEL   message`.
 Contexts: `BOOT`, `EMGR`, `STAT`, `SOME`, `SD`, `DIAG`, `HLTH`, `NAPP`,
 `PERS`, `DLT`. Levels: FATAL, ERROR, WARN, INFO, DEBUG, VERBOSE.
+
+## NM3 network management (UDP 30502)
+
+AUTOSAR NM3-style: the framework must keep sending the defined
+valid payload to keep the ECU awake.
+
+| Payload | Meaning |
+| --- | --- |
+| `4E 4D 33 01` | Valid keep-alive / wake payload |
+| `4E 4D 33 02` | Status request (answered in any state, does not wake) |
+| `4E 4D 33 82 <code>` | Status response: `01` Awake, `02` ReadySleep, `03` Sleep |
+| anything else | Invalid payload (ignored, counts toward sleep) |
+
+If valid payloads stop or are replaced by invalid ones, after the
+**debounce time (2 s)** without a valid payload the Network Manager
+adaptive application requests shutdown from the State Manager:
+functional apps stop and the ECU enters **Sleep** (bus asleep
+within the **bus-sleep timeout, 5 s** from the last valid payload).
+In Sleep, diagnostics/SOME/IP/SD are down; only NM (plus
+DLT/state/persistency) listens. A valid payload wakes the ECU
+(Sleep -> Startup -> Running). Config: `network_management` in
+`ecu_config.json` (`ECU_NM_*` env overrides); tester API:
+`framework.nm_manager.NmManager`.
+
+## SSH debugging access (TCP 22)
+
+Key-only root SSH: password authentication is disabled
+(`AuthenticationMethods publickey`), the only accepted key is the
+repository debug key (`system_tests/keys/ecu_debug_ed25519`,
+public half in `image/ssh/`). Tester API:
+`framework.ssh_manager.SshManager` (Paramiko). This is a virtual
+ECU debug key for trusted networks only — build production images
+with `INCLUDE_SSH_DEBUG=0` so no SSH server or key ships.

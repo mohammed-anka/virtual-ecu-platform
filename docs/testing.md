@@ -33,10 +33,12 @@ system_tests/
 │   └── sd_client.py           SD client; also receives notifications
 ├── tests/
 │   ├── test_platform.py       7 tests, marker: platform
-│   ├── test_diagnostics.py    26 tests, marker: diagnostics
+│   ├── test_diagnostics.py    29 tests, marker: diagnostics
 │   ├── test_someip_and_sd.py  9 tests, markers: someip + sd
 │   ├── test_native_apps.py    9 tests, marker: native
-│   └── test_framework.py      15 tests, marker: framework (14 offline)
+│   ├── test_ssh.py            3 tests, marker: ssh
+│   ├── test_network_management.py 3 tests, marker: nm
+│   └── test_framework.py      17 tests, marker: framework (16 offline)
 └── README.md              short run reference
 ```
 
@@ -66,9 +68,9 @@ capability is missing.
 
 | Profile | Lifecycle | Default host | Capabilities |
 | --- | --- | --- | --- |
-| `external` (default) | none — ECU already running (CI) | `172.28.0.10` | diagnostics, someip, sd, dlt_logs, native_apps |
-| `docker` | framework runs compose up/down | `172.28.0.10` | network set + `lifecycle` |
-| `local` | framework spawns/stops ECU process | `127.0.0.1` | network set + `lifecycle` |
+| `external` (default) | none — ECU already running (CI) | `172.28.0.10` | diagnostics, someip, sd, dlt_logs, native_apps, nm, ssh |
+| `docker` | framework runs compose up/down | `172.28.0.10` | network set + `lifecycle`, `ssh` |
+| `local` | framework spawns/stops ECU process | `127.0.0.1` | network set + `lifecycle` (no `ssh`: no sshd) |
 | `remote` | none — bench/lab ECU | `ECU_HOST` (required) | network set |
 
 Bring-up is observe-before-act: an owned lifecycle is only started
@@ -76,8 +78,9 @@ if the probe (TesterPresent + DID `0xF100` = `Running`) does not
 already answer. Tests declare needs with
 `@pytest.mark.requires_capability("diagnostics", ...)` and are
 skipped on profiles that do not offer them. No profile offers
-`exec`/`ssh`/`file_transfer` (the ECU has no shell; tests stay
-black-box) or `tls` (plain DoIP only, by design).
+`tls` (plain DoIP only, by design). SSH is key-only root via the
+Paramiko `SshManager`; the session NM keep-alive always sends the
+valid NM payload so the ECU stays awake during the run.
 `@pytest.mark.test_properties(fully_verifies=..., test_type=...)`
 is written to JUnit XML properties and the evidence report,
 together with the active profile/host.
@@ -107,7 +110,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (66 tests)
+## Test inventory (77 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -121,13 +124,16 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_restart_application_via_routine_control` | Extended + unlock → restart `someip_application`; count ≥ 1; SOME/IP answers again |
 | `test_restart_requires_security_unlock` | Restart while locked → NRC `0x33` |
 
-### `tests/test_diagnostics.py` — marker `diagnostics` (26)
+### `tests/test_diagnostics.py` — marker `diagnostics` (29)
 
 | Test | Verifies |
 | --- | --- |
 | `test_doip_protocol_version_is_iso_13400_2019` | Raw routing activation + diagnostic message, every frame version `0x03`/inverse `0xFC`, ACK before response |
 | `test_doip_old_protocol_version_rejected` | Version `0x02` (2012) frame gets no response |
 | `test_tester_present` | `3E 00` → `7E 00` |
+| `test_diagnostic_manager_dict_list_and_validation` | `DiagnosticManager.send_uds` dict/list/positive/NRC validation |
+| `test_diagnostic_manager_config_and_dids` | `EcuConfig` addresses; DID `0xF100` boot count, `0xF105` NM |
+| `test_ecu_reset_1101_performs_restart` | `11 01` -> `51 01`, real restart, boot count increments |
 | `test_session_control_extended_and_back` | `10 03`/`10 01` positive responses incl. P2/P2* length |
 | `test_session_control_invalid_subfunction` | `10 7F` → NRC `0x12` |
 | `test_read_vin` | DID `0xF190`: 17 alphanumeric chars |
@@ -184,7 +190,23 @@ Native tests skip locally when the payload is not installed (see
 `native_cpu_burnout` fixture); in CI `ECU_REQUIRE_NATIVE_APPS=1`
 makes absence a failure.
 
-### `tests/test_framework.py` — marker `framework` (15, 14 offline)
+### `tests/test_ssh.py` — marker `ssh` (3)
+
+| Test | Verifies |
+| --- | --- |
+| `test_ssh_execute_command_as_root` | Paramiko `SshManager.execute("whoami")` -> root, Linux |
+| `test_ssh_execute_reports_exit_status` | Exit status/stdout captured |
+| `test_ssh_password_authentication_is_rejected` | Password auth disabled; key-only |
+
+### `tests/test_network_management.py` — marker `nm` (3)
+
+| Test | Verifies |
+| --- | --- |
+| `test_nm_keepalive_keeps_ecu_awake` | Keep-alive running, NM Awake, DID `0xF105` config (2 s/5 s) |
+| `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
+| `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
+
+### `tests/test_framework.py` — marker `framework` (17, 16 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -287,7 +309,7 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 66 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 77 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
 | `target` fixture, roles instead of addresses | `target` fixture with `diag()/someip()/sd()/dlt_logs()` roles; old fixtures kept |
@@ -306,8 +328,8 @@ Not adopted, deliberately:
   ITF composes arbitrary targets from self-describing parts; we
   have one ECU and four profiles, so a validated profile table
   gives the same guarantees without a planner.
-- **QEMU/SSH/serial packs, exec/file-transfer capabilities** — the
-  ECU image is Docker/local-process and has no shell; QEMU is a
+- **QEMU/serial packs** — SSH is covered by the Paramiko
+  `SshManager` role instead of an ITF pack; QEMU is a
   documented sketch. If a QEMU/bench target becomes real, it lands
   as a new profile first.
 - **pcap capture, core-dump extraction, requirement-database
@@ -333,7 +355,7 @@ the rest of the pipeline follows the plan:
 | ECU code (`ecu/`), image, workflow, test-framework core | **Everything** — ECU changes are major: lint, native matrix, full 66-test suite |
 | Unknown paths / no file list | Everything (fail safe) |
 | Draft PR | None, until marked ready for review |
-| Manual dispatch | Exactly the requested `suite` (`all`, `diagnostics`, `platform`, `someip`, `sd`, `native`, `framework`, `offline`, `none`) — a tester request overrides detection |
+| Manual dispatch | Exactly the requested `suite` (`all`, `diagnostics`, `platform`, `someip`, `sd`, `native`, `framework`, `ssh`, `nm`, `offline`, `none`) — a tester request overrides detection |
 
 New commits on a PR cancel the previous in-progress run for that
 PR, so execution happens once for the latest state, not once per

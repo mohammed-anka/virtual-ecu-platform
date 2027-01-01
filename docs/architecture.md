@@ -253,9 +253,9 @@ real-time design.
 
 Honest list — do not document or rely on these as real behaviour:
 
-- **ECUReset (`0x11`) does not reboot** the process or ECU; it resets
-  the tester session and security state and replies `51 01`. The ECU
-  stays `Running`.
+- **ECUReset (`0x11 01`) restarts functional applications** (boot
+  count increments, DID `0xF100`); the container/process and NM/SSH
+  stay up, so it is an ECU restart, not a machine reboot.
 - **Update state has no external trigger.** `Running → Update →
   Running` is legal in the state machine but nothing (diagnostics,
   config, signal) requests it today; it exists for future OTA work.

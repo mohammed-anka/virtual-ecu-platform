@@ -24,6 +24,8 @@ services:
       - "13400:13400/udp"   # DoIP vehicle identification / entity status
       - "30501:30501/udp"   # SOME/IP VehicleService
       - "30490:30490/udp"   # SOME/IP-SD
+      - "30502:30502/udp"   # NM3 network management
+      - "2222:22/tcp"       # SSH key-only root debugging
     volumes:
       - ecu-persistency:/var/lib/virtual-ecu
     restart: "no"

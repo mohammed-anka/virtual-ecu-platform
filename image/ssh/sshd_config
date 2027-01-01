@@ -1,0 +1,17 @@
+# Virtual ECU SSH: key-only root debugging access.
+# Password authentication is disabled; only the repository debug
+# key (image/ssh/ecu_debug_ed25519.pub) is accepted. Virtual ECU
+# only -- never ship this key/config in a production image
+# (build with INCLUDE_SSH_DEBUG=0).
+Port 22
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+AuthorizedKeysFile .ssh/authorized_keys
+AllowUsers root
+UsePAM no
+X11Forwarding no
+PrintMotd no
