@@ -16,8 +16,8 @@ FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS native-builder
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        cmake make gcc python3 \
-        $( [ "$TARGETARCH" = "arm64" ] && echo gcc-aarch64-linux-gnu ) \
+        cmake make gcc libc6-dev python3 \
+        $( [ "$TARGETARCH" = "arm64" ] && echo gcc-aarch64-linux-gnu libc6-dev-arm64-cross ) \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY native_apps/ ./native_apps/
