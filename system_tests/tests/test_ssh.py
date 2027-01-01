@@ -9,22 +9,22 @@ pytestmark = [
 ]
 
 
-def test_ssh_execute_command_as_root(ssh_manager, ecu_config):
-    assert ecu_config.ssh_user == "root"
-    result = ssh_manager.execute("whoami && uname -s")
+def test_ssh_execute_command_as_root(ecu):
+    assert ecu.ecu_config.ssh_user == "root"
+    result = ecu.ssh_manager.execute("whoami && uname -s")
     assert result.ok, result.as_dict()
     assert result.stdout.splitlines()[0].strip() == "root"
     assert "Linux" in result.stdout
 
 
-def test_ssh_execute_reports_exit_status(ssh_manager):
-    result = ssh_manager.execute("echo ecu-ssh-ok; exit 3")
+def test_ssh_execute_reports_exit_status(ecu):
+    result = ecu.ssh_manager.execute("echo ecu-ssh-ok; exit 3")
     assert result.exit_status == 3
     assert "ecu-ssh-ok" in result.stdout
     assert not result.ok
 
 
-def test_ssh_password_authentication_is_rejected(ecu_config):
+def test_ssh_password_authentication_is_rejected(ecu):
     """Only the debug key is accepted; passwords must not work."""
     import paramiko
 
@@ -32,9 +32,9 @@ def test_ssh_password_authentication_is_rejected(ecu_config):
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     with pytest.raises(paramiko.AuthenticationException):
         client.connect(
-            hostname=ecu_config.ecu_ip,
-            port=ecu_config.ssh_port,
-            username=ecu_config.ssh_user,
+            hostname=ecu.ecu_config.ecu_ip,
+            port=ecu.ecu_config.ssh_port,
+            username=ecu.ecu_config.ssh_user,
             password="root",
             look_for_keys=False,
             allow_agent=False,

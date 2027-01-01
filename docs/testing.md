@@ -38,7 +38,7 @@ system_tests/
 │   ├── test_native_apps.py    9 tests, marker: native
 │   ├── test_ssh.py            3 tests, marker: ssh
 │   ├── test_network_management.py 3 tests, marker: nm
-│   └── test_framework.py      17 tests, marker: framework (16 offline)
+│   └── test_framework.py      18 tests, marker: framework (16 offline)
 └── README.md              short run reference
 ```
 
@@ -87,17 +87,28 @@ together with the active profile/host.
 
 ## Fixtures (`conftest.py`)
 
-| Fixture | Scope | Provides |
-| --- | --- | --- |
-| `target_config` | session | Resolved/validated profile (host, ports, lifecycle, capabilities) |
-| `target` | session | Live `EcuTarget`: bring-up + probe + teardown; role factories `target.diag()/.someip()/.sd()/.dlt_logs()`, `restart()` where the profile owns lifecycle |
-| `ecu_host`, `diag_port`, `someip_port`, `sd_port` | session | Connection parameters from the target config (compatibility) |
-| `ecu_ready` | session | Added to every non-`offline` test; the target probe blocks until TesterPresent answers **and** DID `0xF100` reports `Running` (retry 0.5 s up to `ECU_WAIT_TIMEOUT`) |
-| `diag` | function | Connected `DiagnosticClient` (fresh session/security state per test), closed after |
-| `someip` | function | `SomeIpClient` for VehicleService method calls |
-| `sd` | function | `SdClient` for discovery/subscription; receives event notifications on the same socket |
-| `dlt_capture` | function | DLT baseline before the test; `stop()` diffs DID `0xF102`, `query(context=/level=/contains=)`, `assert_contains(...)` |
-| `native_cpu_burnout` | function | `cpu_burnout` entry from DID `0xF104`; skips locally with build instructions if absent/incompatible, fails if `ECU_REQUIRE_NATIVE_APPS=1` |
+Tests use **one main fixture, `ecu`**, and take everything from
+it (enforced at collection; pytest built-ins exempt):
+
+```python
+def test_example(ecu):
+    assert ecu.nm_manager.keepalive_running
+    ecu.diagnostic_manager.send_uds("3E 00").validate()
+    ecu.diag.tester_present()
+    ecu.ssh_manager.execute("whoami")
+```
+
+| Attribute | Provides |
+| --- | --- |
+| `ecu.nm_manager` | Session NM3 manager; keep-alive keeps ECU awake |
+| `ecu.diagnostic_manager` | `DiagnosticManager` UDS API (fresh per test) |
+| `ecu.ssh_manager` | Paramiko `SshManager`, key-only root |
+| `ecu.diag` / `ecu.someip` / `ecu.sd` | Protocol clients (fresh per test, lazy, closed after) |
+| `ecu.dlt_capture` | DLT capture started on first access; `stop()` diffs DID `0xF102` |
+| `ecu.native_cpu_burnout` | `cpu_burnout` entry from DID `0xF104`; skips locally if absent, fails if `ECU_REQUIRE_NATIVE_APPS=1` |
+| `ecu.config` / `ecu.ecu_config` | `EcuConfig` (SSH/diag/NM configuration) |
+| `ecu.target` / `ecu.target_config` | Live target + resolved profile |
+| `ecu.ecu_host`, `ecu.diag_port`, `ecu.someip_port`, `ecu.sd_port` | Connection parameters |
 
 Client highlights: `DiagnosticClient.request()` raises
 `NegativeResponse(sid, nrc)` on `0x7F` replies and offers
@@ -110,7 +121,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (77 tests)
+## Test inventory (78 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -206,7 +217,7 @@ makes absence a failure.
 | `test_nm_invalid_payload_sleeps_then_valid_wakes` | Invalid payload -> Sleep after debounce; valid -> Awake/Running |
 | `test_nm_stopped_keepalive_sleeps_then_valid_wakes` | Stopped keep-alive -> Sleep; valid -> Awake/Running |
 
-### `tests/test_framework.py` — marker `framework` (17, 16 offline)
+### `tests/test_framework.py` — marker `framework` (18, 16 offline)
 
 | Test | Verifies |
 | --- | --- |
@@ -286,7 +297,7 @@ Markers are declared in `pytest.ini` and enforced with
 
 1. Pick the file matching the area (or create `tests/test_<area>.py`
    and register a marker in `pytest.ini` if you add one).
-2. Request the `diag` / `someip` / `sd` fixtures — never open raw
+2. Use the main `ecu` fixture (`ecu.diag` / `ecu.someip` / `ecu.sd`) — never open raw
    sockets to hard-coded addresses, and never import from `ecu/`.
 3. Assert on wire behaviour (responses, NRCs, return codes, DID
    JSON), not on ECU internals.
@@ -309,10 +320,10 @@ traceability plugins, JUnit results):
 
 | ITF feature | Here |
 | --- | --- |
-| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 77 tests on each |
+| Target abstraction, same tests on Docker/QEMU/hardware | Target profiles `external`/`docker`/`local`/`remote`; same 78 tests on each |
 | Capability-based `Target`, `@requires_capabilities` skip | Capabilities + `requires_capability` marker gating (`--ecu-strict-gating` for hard failure) |
 | Plugin-managed lifecycle (start container/VM, connect hardware) | `docker` compose and `local` process lifecycles; `external`/`remote` observe-only; observe-before-act probe |
-| `target` fixture, roles instead of addresses | `target` fixture with `diag()/someip()/sd()/dlt_logs()` roles; old fixtures kept |
+| `target` fixture, roles instead of addresses | Main `ecu` fixture yields target/managers/clients/config; tests use only `ecu.<name>` |
 | DLT plugin (capture/query) | `dlt_capture` fixture over DID `0xF102` (our DLT is DLT-style, no daemon wire protocol) |
 | Attribute plugin (traceability in JUnit XML) | `test_properties` marker → JUnit properties + evidence |
 | Target file + overrides, plan/validate before hardware | Profiles + env/CLI overrides; `--ecu-plan`, `framework validate/plan/doctor` |

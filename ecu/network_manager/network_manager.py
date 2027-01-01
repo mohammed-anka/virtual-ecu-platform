@@ -33,7 +33,21 @@ import time
 
 from ecu.udp import send_datagram
 
-DEFAULT_VALID_PAYLOADS = ("4E4D3301",)
+# ------------------------------------------------------------------
+# DEVELOPER: valid NM payloads -- add or change payloads HERE.
+#
+# Any payload in this list keeps the ECU awake, and receiving one
+# while asleep wakes it.  Payloads are hex strings (spaces allowed).
+# Mirror changes in the tester list NM_VALID_PAYLOADS in
+# system_tests/framework/config.py, and in docs/protocols.md.
+# A deployment may instead override the list with
+# network_management.valid_payloads in ecu/config/ecu_config.json.
+# ------------------------------------------------------------------
+VALID_PAYLOADS: list[str] = [
+    "4E4D3301",  # "NM3" + keep-alive / wake
+    # "4E4D3303",  # example: add another valid payload like this
+]
+DEFAULT_VALID_PAYLOADS = tuple(VALID_PAYLOADS)
 DEFAULT_STATUS_PAYLOAD = "4E4D3302"
 STATUS_RESPONSE_PREFIX = bytes.fromhex("4E4D3382")
 STATE_CODES = {"Awake": 0x01, "ReadySleep": 0x02, "Sleep": 0x03}
@@ -57,10 +71,11 @@ class NetworkManager:
         self._dlt = dlt
         self._state_manager = state_manager
         self.enabled = bool(cfg.get("enabled", True))
-        self.valid_payloads = {
-            bytes.fromhex(p.replace(" ", ""))
-            for p in cfg.get("valid_payloads", DEFAULT_VALID_PAYLOADS)
-        }
+        self._lock = threading.Lock()
+        self._valid_payloads: list[bytes] = []
+        self.set_valid_payloads(
+            cfg.get("valid_payloads", VALID_PAYLOADS)
+        )
         self.status_payload = bytes.fromhex(
             str(cfg.get("status_payload", DEFAULT_STATUS_PAYLOAD))
             .replace(" ", "")
@@ -74,7 +89,6 @@ class NetworkManager:
         self._socket: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         self._stop_event = threading.Event()
-        self._lock = threading.Lock()
         self._nm_state = "Awake"
         self._last_valid_at: float | None = None
         self._invalid_since: float | None = None
@@ -87,6 +101,53 @@ class NetworkManager:
     def bind_lifecycle_callbacks(self, on_sleep, on_wake) -> None:
         self._on_sleep_request = on_sleep
         self._on_wake_request = on_wake
+
+    # -- valid payload list (developer-editable) ---------------------
+    @staticmethod
+    def _parse_payload(payload) -> bytes:
+        if isinstance(payload, (bytes, bytearray)):
+            data = bytes(payload)
+        else:
+            data = bytes.fromhex(str(payload).replace(" ", ""))
+        if not data:
+            raise ValueError("NM payload must not be empty")
+        return data
+
+    @property
+    def valid_payloads(self) -> list[bytes]:
+        """Copy of the current valid payload list, in defined order."""
+        with self._lock:
+            return list(self._valid_payloads)
+
+    def set_valid_payloads(self, payloads) -> None:
+        """Replace the valid payload list (hex strings or bytes)."""
+        parsed = []
+        for payload in payloads:
+            data = self._parse_payload(payload)
+            if data not in parsed:
+                parsed.append(data)
+        if not parsed:
+            raise ValueError("at least one valid NM payload is required")
+        with self._lock:
+            self._valid_payloads = parsed
+
+    def add_valid_payload(self, payload) -> None:
+        """Add one valid payload at runtime (no-op if present)."""
+        data = self._parse_payload(payload)
+        with self._lock:
+            if data not in self._valid_payloads:
+                self._valid_payloads.append(data)
+
+    def remove_valid_payload(self, payload) -> None:
+        """Remove one valid payload; the last one cannot be removed."""
+        data = self._parse_payload(payload)
+        with self._lock:
+            if data in self._valid_payloads:
+                if len(self._valid_payloads) == 1:
+                    raise ValueError(
+                        "cannot remove the last valid NM payload"
+                    )
+                self._valid_payloads.remove(data)
 
     # -- application lifecycle ---------------------------------------
     def start(self) -> None:
@@ -137,9 +198,9 @@ class NetworkManager:
                 "nm_state": self._nm_state,
                 "enabled": self.enabled,
                 "port": self._port,
-                "valid_payloads": sorted(
-                    p.hex().upper() for p in self.valid_payloads
-                ),
+                "valid_payloads": [
+                    p.hex().upper() for p in self._valid_payloads
+                ],
                 "debounce_s": self.debounce_s,
                 "bus_sleep_timeout_s": self.bus_sleep_timeout_s,
                 "seconds_since_valid_payload": (
@@ -177,7 +238,7 @@ class NetworkManager:
             except OSError:
                 pass
             return
-        if data in self.valid_payloads:
+        if data in self._valid_payloads:
             wake = False
             with self._lock:
                 self._valid_count += 1

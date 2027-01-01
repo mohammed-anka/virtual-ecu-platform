@@ -30,7 +30,7 @@ tests it over Ethernet/IP locally and in GitHub Actions.
 | `ecu/udp.py` | UDP send helper with sandbox fallback |
 | `image/` | Dockerfile, docker-compose (fixed IP), entrypoint (key-only SSH debug), run script, QEMU sketch |
 | `system_tests/keys/` | Repository SSH debug keypair (virtual ECU only; production `INCLUDE_SSH_DEBUG=0`) |
-| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 77 tests |
+| `system_tests/` | ITF-style pytest framework (`framework/`: target profiles, capability gating, DLT capture, evidence, CLI); `clients/` independent protocol clients; `tests/` 78 tests |
 | `docs/` | Full documentation — start at `docs/README.md` |
 | `.github/workflows/system-tests.yml` | Change-aware CI: docs-only = no execution, test change = targeted suites, ECU change = everything, manual dispatch = requested suite |
 
@@ -84,7 +84,8 @@ touched stateful behaviour (tests must be repeatable).
    addresses or lifecycle details.
 4. **Black-box tests only:** assert on network behaviour (responses,
    NRCs, return codes, DID JSON), never on ECU internals; use the
-   `diag`/`someip`/`sd` fixtures and env config, no hard-coded
+   main `ecu` fixture only (`ecu.diag`, `ecu.nm_manager`,
+   `ecu.diagnostic_manager`, …) and env config, no hard-coded
    sockets in tests.
 5. **Tests are order-independent and repeatable** against one ECU
    instance: reset shared state you change (cruise target, session).

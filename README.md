@@ -41,7 +41,7 @@ against it.
 | `ecu/config/ecu_config.json` | ECU identity, network, services, app graph |
 | `ecu/main.py` | Boot: state → execution manager → offer services → Running |
 | `image/` | Executable Linux virtual image (Dockerfile + compose + run script) |
-| `system_tests/` | ITF-style pytest framework (77 tests: target profiles, capability gating, evidence) + independent protocol clients |
+| `system_tests/` | ITF-style pytest framework (78 tests: target profiles, capability gating, evidence) + independent protocol clients |
 | `.github/workflows/system-tests.yml` | CI: build image, boot ECU, run pytest |
 | `docs/` | Full documentation: architecture, diagrams, protocols, testing, extending |
 
@@ -147,7 +147,7 @@ not a missing feature), so run it only on trusted networks.
 - **New SOME/IP service/method:** extend `ecu/someip/someip.py`, offer it
   in `ecu/main.py`, add it to the `services` list in the config.
 - **New system test:** drop a `test_*.py` in `system_tests/tests/` and
-  use the `diag` / `someip` / `sd` fixtures.
+  use the main `ecu` fixture (`ecu.diag`, `ecu.nm_manager`, …).
 - **New native test app:** add `native_apps/<app>/` (C source,
   CMakeLists, manifest with safety caps) — see
   [`native_apps/README.md`](native_apps/README.md).

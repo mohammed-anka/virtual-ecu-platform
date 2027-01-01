@@ -35,12 +35,12 @@ def _stop_quietly(diag, name="cpu_burnout"):
         pass
 
 
-def test_native_app_list_contains_cpu_burnout(diag, native_cpu_burnout):
-    status = diag.native_apps()
+def test_native_app_list_contains_cpu_burnout(ecu):
+    status = ecu.diag.native_apps()
     assert status["platform"]["os"] in ("linux", "qnx")
-    assert native_cpu_burnout["compatible"] is True
-    assert native_cpu_burnout["built_target"] == status["platform"]
-    assert native_cpu_burnout["state"] in (
+    assert ecu.native_cpu_burnout["compatible"] is True
+    assert ecu.native_cpu_burnout["built_target"] == status["platform"]
+    assert ecu.native_cpu_burnout["state"] in (
         "idle",
         "finished",
         "failed",
@@ -48,24 +48,20 @@ def test_native_app_list_contains_cpu_burnout(diag, native_cpu_burnout):
     )
 
 
-def test_native_app_start_requires_security_unlock(
-    diag, native_cpu_burnout
-):
-    diag.set_session(0x03)  # extended, but still locked
+def test_native_app_start_requires_security_unlock(ecu):
+    ecu.diag.set_session(0x03)  # extended, but still locked
     with pytest.raises(NegativeResponse) as excinfo:
-        diag.start_native_app("cpu_burnout", duration_sec=1)
+        ecu.diag.start_native_app("cpu_burnout", duration_sec=1)
     assert excinfo.value.nrc == 0x33  # securityAccessDenied
 
 
-def test_cpu_burnout_short_run_finishes_with_result(
-    diag, native_cpu_burnout
-):
-    _unlock(diag)
-    started = diag.start_native_app(
+def test_cpu_burnout_short_run_finishes_with_result(ecu):
+    _unlock(ecu.diag)
+    started = ecu.diag.start_native_app(
         "cpu_burnout", duration_sec=2, threads=1, intensity_percent=50
     )
     assert started["state"] == "running"
-    finished = diag.wait_native_app("cpu_burnout", timeout=20)
+    finished = ecu.diag.wait_native_app("cpu_burnout", timeout=20)
     assert finished["state"] == "finished", finished
     assert finished["exit_code"] == 0
     result = finished["result"]
@@ -78,57 +74,57 @@ def test_cpu_burnout_short_run_finishes_with_result(
     assert result["cpu_time_sec"] > 0
 
 
-def test_native_app_results_routine(diag, native_cpu_burnout):
-    _unlock(diag)
-    diag.start_native_app(
+def test_native_app_results_routine(ecu):
+    _unlock(ecu.diag)
+    ecu.diag.start_native_app(
         "cpu_burnout", duration_sec=1, threads=1, intensity_percent=25
     )
-    diag.wait_native_app("cpu_burnout", timeout=20)
-    info = diag.native_app_status("cpu_burnout")
+    ecu.diag.wait_native_app("cpu_burnout", timeout=20)
+    info = ecu.diag.native_app_status("cpu_burnout")
     assert info["state"] == "finished"
     assert info["result"]["status"] == "finished"
     assert info["run_count"] >= 1
 
 
-def test_cpu_burnout_stop_longer_run(diag, native_cpu_burnout):
-    _unlock(diag)
-    diag.start_native_app(
+def test_cpu_burnout_stop_longer_run(ecu):
+    _unlock(ecu.diag)
+    ecu.diag.start_native_app(
         "cpu_burnout", duration_sec=30, threads=1, intensity_percent=100
     )
     try:
-        running = diag.native_app_status("cpu_burnout")
+        running = ecu.diag.native_app_status("cpu_burnout")
         assert running["state"] == "running"
-        diag.stop_native_app("cpu_burnout")
-        stopped = diag.wait_native_app("cpu_burnout", timeout=10)
+        ecu.diag.stop_native_app("cpu_burnout")
+        stopped = ecu.diag.wait_native_app("cpu_burnout", timeout=10)
         assert stopped["state"] == "stopped", stopped
         assert stopped["result"]["status"] == "stopped"
         assert stopped["result"]["duration_sec"] < 30
     finally:
-        _stop_quietly(diag)
+        _stop_quietly(ecu.diag)
 
 
-def test_native_app_already_running_rejected(diag, native_cpu_burnout):
-    _unlock(diag)
-    diag.start_native_app(
+def test_native_app_already_running_rejected(ecu):
+    _unlock(ecu.diag)
+    ecu.diag.start_native_app(
         "cpu_burnout", duration_sec=10, threads=1, intensity_percent=10
     )
     try:
         with pytest.raises(NegativeResponse) as excinfo:
-            diag.start_native_app("cpu_burnout", duration_sec=1)
+            ecu.diag.start_native_app("cpu_burnout", duration_sec=1)
         assert excinfo.value.nrc == 0x22  # conditionsNotCorrect
     finally:
-        _stop_quietly(diag)
+        _stop_quietly(ecu.diag)
 
 
-def test_native_app_unknown_name_rejected(diag, native_cpu_burnout):
-    _unlock(diag)
+def test_native_app_unknown_name_rejected(ecu):
+    _unlock(ecu.diag)
     with pytest.raises(NegativeResponse) as excinfo:
-        diag.start_native_app("no_such_app", duration_sec=1)
+        ecu.diag.start_native_app("no_such_app", duration_sec=1)
     assert excinfo.value.nrc == 0x31  # requestOutOfRange
 
 
-def test_native_app_parameter_caps_enforced(diag, native_cpu_burnout):
-    _unlock(diag)
+def test_native_app_parameter_caps_enforced(ecu):
+    _unlock(ecu.diag)
     for params in (
         {"duration_sec": 9999},  # above 60 s hard cap
         {"duration_sec": 0},
@@ -138,19 +134,19 @@ def test_native_app_parameter_caps_enforced(diag, native_cpu_burnout):
         {"bogus_parameter": 1},
     ):
         with pytest.raises(NegativeResponse) as excinfo:
-            diag.start_native_app("cpu_burnout", **params)
+            ecu.diag.start_native_app("cpu_burnout", **params)
         assert excinfo.value.nrc == 0x31, params
     # Nothing was started by the rejected requests.
-    assert diag.native_app_status("cpu_burnout")["state"] != "running"
+    assert ecu.diag.native_app_status("cpu_burnout")["state"] != "running"
 
 
-def test_native_app_malformed_options_rejected(diag, native_cpu_burnout):
-    _unlock(diag)
+def test_native_app_malformed_options_rejected(ecu):
+    _unlock(ecu.diag)
     request = (
         bytes([0x31, 0x01])
         + struct.pack(">H", 0xFF10)
         + json.dumps({"duration_sec": 1}).encode()  # missing "app"
     )
     with pytest.raises(NegativeResponse) as excinfo:
-        diag.request(request)
+        ecu.diag.request(request)
     assert excinfo.value.nrc == 0x13  # incorrectMessageLengthOrInvalidFormat
