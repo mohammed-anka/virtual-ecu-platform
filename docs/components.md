@@ -131,24 +131,33 @@ by `ecu/main.py`).
 
 - **Path:** `ecu/diagnostic_manager/diagnostic_manager.py`
 - **DLT context:** `DIAG`
-- **Responsibility:** UDS (ISO 14229 subset) over DoIP (ISO 13400-2:2019) TCP
-  framing on port 13400; per-connection tester session state.
+- **Responsibility:** DoIP entity (ISO 13400-2:2019) on TCP+UDP
+  port 13400 — vehicle identification/announcement, routing
+  activation, alive check, entity status, power mode, diagnostic
+  ACK/NACK — carrying UDS (ISO 14229 subset); per-connection
+  routing-activation + tester session state.
 
 Code API: `DiagnosticManager(bind_host, port, ecu_identity,
-state_manager, execution_manager, dlt, health_manager)`,
+state_manager, execution_manager, dlt, health_manager, doip_config)`,
 `bind_execution_manager(em)` (late wiring), `start()`/`stop()`,
 `handle_uds(session, request) -> bytes | None`,
-`compute_security_key(seed)`, `encode_doip_frame(payload)`, plus
-SID/NRC/DID constants.
+`vehicle_announcement_payload()`, `compute_security_key(seed)`,
+`encode_doip_frame(payload_type, payload)`, plus payload-type /
+ACK/NACK / SID / NRC / DID constants. Config `diagnostics`:
+`logical_address` (default `0x0001`),
+`default_tester_logical_address` (`0x0E80`), `eid`, `gid`,
+`announcement_enabled`, `announcement_target`.
 
 Services: `0x10` session control, `0x11` ECUReset (session/security
 reset only), `0x22` ReadDataByIdentifier, `0x27` SecurityAccess,
 `0x31` RoutineControl `0xFF01` restart app, `0x3E` TesterPresent.
-Full tables: [protocols.md](protocols.md#uds-diagnostics).
+Full tables: [protocols.md](protocols.md#doip-iso-13400-22019-and-uds-diagnostics).
 
 Behaviour notes: listen backlog 8, thread per tester, 30 s socket
-timeout, frames with a bad DoIP header close the connection,
-suppress-positive-response bit honoured for `0x10`/`0x3E`. Identity
+timeout, TCP frames with a bad DoIP header pattern close the
+connection, diagnostic messages before routing activation are
+NACKed (`0x8003`/`0x02`), positive ACK `0x8002` precedes the UDS
+response, suppress-positive-response bit honoured for `0x10`/`0x3E`. Identity
 DIDs come from config `ecu`; platform DIDs (`0xF100`–`0xF103`) read
 live state from the managers.
 

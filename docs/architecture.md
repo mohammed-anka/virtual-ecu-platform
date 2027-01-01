@@ -53,7 +53,7 @@ flowchart TB
         DM --> DLT
         DM --> HM
     end
-    NET["Ethernet: 172.28.0.10<br/>TCP 13400 · UDP 30501 · UDP 30490"]
+    NET["Ethernet: 172.28.0.10<br/>TCP+UDP 13400 · UDP 30501 · UDP 30490"]
     Image --- NET
 ```
 
@@ -82,7 +82,7 @@ flowchart TB
 | State Manager | Guarded ECU state machine (Off/Startup/Running/Update/Shutdown), transition history, listeners | `ecu/state_manager/state_manager.py` |
 | SOME/IP application | VehicleService `0x1234`: GetSpeed, SetCruiseTarget, GetOdometer, SpeedChanged event; vehicle simulation; subscriber notifications | `ecu/someip/someip.py` |
 | SOME/IP-SD | Offer/Find/SubscribeEventgroup, service registry with TTL expiry and periodic re-offer, endpoint options | `ecu/someip_sd/someip_sd.py` |
-| Diagnostic Manager | UDS over DoIP (ISO 13400-2:2019) TCP: sessions, reset, DID reads, SecurityAccess, RoutineControl app restart, TesterPresent; per-connection tester session state | `ecu/diagnostic_manager/diagnostic_manager.py` |
+| Diagnostic Manager | DoIP entity (ISO 13400-2:2019) on TCP+UDP 13400: vehicle identification/announcement, routing activation, alive check, entity status/power mode, diagnostic ACK/NACK; UDS sessions, reset, DID reads, SecurityAccess, RoutineControl app restart, TesterPresent; per-connection routing + tester session state | `ecu/diagnostic_manager/diagnostic_manager.py` |
 | DLT Manager | Timestamped log records with context + level, 1000-record ring buffer, console echo, query API | `ecu/dlt_manager/dlt_manager.py` |
 | Health Manager | Heartbeat supervision with deadlines; watchdog thread flags misses to DLT | `ecu/health_manager/health_manager.py` |
 | Persistency | Atomic JSON key-value store surviving restarts (cruise target, odometer) | `ecu/persistency/persistency.py` |
@@ -166,12 +166,12 @@ threads with a 2 s timeout.
 | Item | Value | Notes |
 | --- | --- | --- |
 | ECU Ethernet address | `172.28.0.10` | Fixed via docker-compose on bridge `172.28.0.0/24`, gateway `172.28.0.1` |
-| Diagnostics | `172.28.0.10:13400/tcp` | UDS payloads in DoIP frames, ISO 13400-2:2019 version `0x03` (payload type `0x8001`) |
+| Diagnostics (DoIP) | `172.28.0.10:13400/tcp+udp` | ISO 13400-2:2019 version `0x03`; ECU logical address `0x0001`, tester default `0x0E80`; UDP identification, TCP routing activation + UDS diagnostic messages |
 | SOME/IP VehicleService | `172.28.0.10:30501/udp` | Service `0x1234`, instance `0x0001` |
 | SOME/IP-SD | `172.28.0.10:30490/udp` | Multicast `224.0.0.1` joined/attempted; unicast to the ECU always answered |
 | Advertised endpoint | `ECU_ADVERTISED_HOST` (default `172.28.0.10`) | Put into the SD IPv4 Endpoint option; set to `127.0.0.1` for local runs |
 | Bind address | `0.0.0.0` (`ECU_BIND_HOST`) | All interfaces inside the image |
-| Published host ports | 13400/tcp, 30501/udp, 30490/udp | Compose also publishes them so a workstation can reach the ECU via `127.0.0.1` |
+| Published host ports | 13400/tcp, 13400/udp, 30501/udp, 30490/udp | Compose also publishes them so a workstation can reach the ECU via `127.0.0.1` |
 
 The important design point: in CI and Docker runs the tester reaches
 the container IP **directly** — tests exercise the real network path,
@@ -186,7 +186,7 @@ ECU identity (config `ecu`): name `VirtualECU`, VIN
 
 One process, daemon threads per concern: SOME/IP receive loop,
 vehicle simulation loop (200 ms tick), SD receive loop, SD
-offer-refresh loop (2 s), diagnostic accept loop + one thread per
+offer-refresh loop (2 s), diagnostic TCP accept loop + UDP loop + one thread per
 tester connection, health watchdog (0.5 s). Shared state is guarded
 by per-component locks. This keeps the code readable; it is not a
 real-time design.
@@ -205,7 +205,7 @@ real-time design.
   route is sketched in [../image/qemu/README.md](../image/qemu/README.md)
   but is not supported or tested.
 - **Real wire formats, simplified semantics.** SOME/IP headers, SD
-  entries/options, DoIP framing and UDS services/NRCs follow the
+  entries/options, DoIP payload types and UDS services/NRCs follow the
   real layouts so testers and tools see genuine bytes; behaviours
   behind them (seed/key, ECUReset, DLT transport) are simplified
   and documented as such.
@@ -262,6 +262,11 @@ Honest list — do not document or rely on these as real behaviour:
 - **QEMU image is a sketch** ([../image/qemu/README.md](../image/qemu/README.md)),
   not built or tested. The Docker image is the executable virtual
   image.
+- **DoIP subset:** ISO 13400-2:2019 identification/announcement,
+  routing activation, alive check, entity status, power mode and
+  diagnostic ACK/NACK are implemented; no TLS DoIP (port 3496), no
+  OEM activation-type authentication, one tester address per
+  connection, announcement broadcast is best-effort.
 - **No security boundary:** anyone who can reach the ports can use
   diagnostics and, with the documented seed/key, restart apps. Run
   it only on trusted networks.

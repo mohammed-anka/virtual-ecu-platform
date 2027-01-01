@@ -102,13 +102,17 @@ address. Multicast `224.0.0.1:30490` offers are attempted but
 unicast is the supported path. See
 [flow-diagrams.md](flow-diagrams.md#2-service-discovery-findservice--offerservice).
 
-## UDS diagnostics
+## DoIP (ISO 13400-2:2019) and UDS diagnostics
 
-Transport: TCP 13400. Each frame is a DoIP header + UDS payload,
-protocol version `0x03` per **ISO 13400-2:2019** (version `0x01` =
-2010 edition, `0x02` = 2012, `0x03` = 2019). This is DoIP *framing*
-only — no vehicle announcement,
-routing activation, or alive-check payload types.
+The Diagnostic Manager is a DoIP entity on port **13400, UDP + TCP**,
+protocol version `0x03` (ISO 13400-2:2019; `0x01` = 2010 edition,
+`0x02` = 2012, `0x03` = 2019), inverse byte `0xFC`. Vehicle
+identification requests may also use version `0xFF` / inverse `0x00`;
+answers always use `0x03`. Logical addresses: **ECU `0x0001`**,
+default tester `0x0E80` (config `diagnostics.logical_address` /
+`default_tester_logical_address`, env `ECU_LOGICAL_ADDRESS`).
+EID/GID default `02:00:00:00:00:01` (config `diagnostics.eid`/`gid`,
+env `ECU_EID`/`ECU_GID`).
 
 DoIP header (8 bytes):
 
@@ -116,11 +120,62 @@ DoIP header (8 bytes):
 | --- | --- | --- | --- |
 | 0 | 1 | Protocol Version | `0x03` (ISO 13400-2:2019) |
 | 1 | 1 | Inverse Version | `0xFC` |
-| 2 | 2 | Payload Type | `0x8001` diagnostic message |
-| 4 | 4 | Payload Length | UDS payload bytes following |
+| 2 | 2 | Payload Type | see table below |
+| 4 | 4 | Payload Length | payload bytes following (max 8192) |
 
-Frames with a wrong version/inverse/type close the connection.
-Positive response SID = request SID + `0x40`. Negative response:
+Payload types:
+
+| Type | Message | Transport | Payload |
+| --- | --- | --- | --- |
+| `0x0000` | Generic DoIP header NACK | UDP+TCP | NACK code (1) |
+| `0x0001` | Vehicle identification request | UDP | empty |
+| `0x0002` | Vehicle identification request with EID | UDP | EID (6) |
+| `0x0003` | Vehicle identification request with VIN | UDP | VIN (17 ASCII) |
+| `0x0004` | Vehicle announcement / identification response | UDP | VIN (17) + logical address (2) + EID (6) + GID (6) + further-action (1, `0x00`) + VIN/GID sync status (1, `0x00`) = 33 bytes |
+| `0x0005` | Routing activation request | TCP | tester address (2) + activation type (1) + reserved (4) [+ OEM-specific (4)] |
+| `0x0006` | Routing activation response | TCP | tester address (2) + ECU address (2) + response code (1) + reserved (4) |
+| `0x0007` | Alive check request | TCP | empty |
+| `0x0008` | Alive check response | TCP | tester logical address (2); `0x0000` before routing activation |
+| `0x4001` | DoIP entity status request | UDP+TCP | empty |
+| `0x4002` | DoIP entity status response | UDP+TCP | node type (1, `0x01` = node) + max open sockets (1, 8) + currently open (1) + max data size (4, 8192) |
+| `0x4003` | Diagnostic power mode request | UDP+TCP | empty |
+| `0x4004` | Diagnostic power mode response | UDP+TCP | power mode (1, `0x01` = ready) |
+| `0x8001` | Diagnostic message | TCP | source address (2) + target address (2) + UDS |
+| `0x8002` | Diagnostic message positive ACK | TCP | ECU address (2) + tester address (2) + ACK code (1, `0x00`) |
+| `0x8003` | Diagnostic message negative ACK | TCP | ECU address (2) + tester address (2) + NACK code (1) |
+
+Behaviour:
+
+- **Discovery:** identification requests are answered with `0x0004`;
+  the EID/VIN variants only when they match this ECU (otherwise
+  silence, per standard). On startup the ECU also sends three
+  unsolicited announcements (500 ms apart) to
+  `diagnostics.announcement_target` (default broadcast
+  `255.255.255.255:13400`, env `ECU_DOIP_ANNOUNCEMENT_TARGET` /
+  `ECU_DOIP_ANNOUNCEMENT_ENABLED`), best effort — broadcast/multicast
+  may be unavailable in Docker/CI, unicast identification is the
+  reliable path.
+- **Routing activation** is required per TCP connection before
+  diagnostic messages. Activation types `0x00` (default) and `0x01`
+  (WWH-OBD) are supported → response code `0x10` (success).
+  Unsupported type → `0x06`; invalid tester address (`0x0000`,
+  `0xFFFF`, or the ECU's own) → `0x00`; re-activation with a
+  different tester address on the same connection → `0x03`.
+- **Diagnostic messages** must come from the activated tester
+  address and target the ECU address. Before activation or from a
+  wrong source → NACK `0x8003` code `0x02` (invalid source
+  address); wrong target → code `0x03` (unknown target address);
+  oversized → code `0x04`. Accepted messages get a positive ACK
+  `0x8002` **before** the UDS response, which travels in `0x8001`
+  with addresses swapped.
+- **Alive check** `0x0007` is answered with the activated tester
+  address, or `0x0000` before routing activation.
+- **Generic header NACK** `0x0000`: unknown payload type → code
+  `0x01`, message too large → `0x02`, invalid payload length →
+  `0x04`, incorrect pattern format (UDP) → `0x00`. On TCP a wrong
+  version/inverse closes the connection without a diagnostic answer.
+
+UDS positive response SID = request SID + `0x40`. Negative response:
 `7F <request SID> <NRC>`.
 
 ### Services

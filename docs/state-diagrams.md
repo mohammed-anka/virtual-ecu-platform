@@ -94,6 +94,28 @@ session and NRC `0x33` while locked, and succeeds only in
 extended + unlocked. Session-control positive responses are
 `50 <subfunction> <P2=50ms> <P2*=500×10ms>`.
 
+## 2b. DoIP connection (routing activation) state
+
+Per TCP connection, orthogonal to the UDS session/security state
+above. Source: `_TesterSession.routing_activated` in
+`ecu/diagnostic_manager/diagnostic_manager.py`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Connected: TCP connect
+    Connected --> RoutingActive: 0x0005 supported type, valid tester addr (code 0x10)
+    Connected --> Connected: 0x0005 unsupported type (code 0x06) / invalid addr (0x00)
+    Connected --> Connected: 0x8001 diagnostic message -> NACK 0x8003/0x02
+    RoutingActive --> RoutingActive: 0x8001 from activated addr to 0x0001 -> ACK 0x8002 + UDS response
+    RoutingActive --> RoutingActive: 0x0005 same tester addr (code 0x10)
+    RoutingActive --> RoutingActive: 0x0005 different tester addr (code 0x03)
+    Connected --> [*]: disconnect
+    RoutingActive --> [*]: disconnect
+```
+
+Alive check `0x0007` is answered in both states: with the tester
+address when routing is active, `0x0000` before activation.
+
 ## 3. Application lifecycle (Execution Manager)
 
 Source: `ecu/execution_manager/execution_manager.py` (`AppState`).

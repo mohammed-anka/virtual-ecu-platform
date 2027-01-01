@@ -24,8 +24,9 @@ USER ecu
 
 VOLUME ["/var/lib/virtual-ecu"]
 
-# 13400/tcp diagnostics (UDS/DoIP), 30501/udp SOME/IP, 30490/udp SOME/IP-SD
-EXPOSE 13400/tcp 30501/udp 30490/udp
+# 13400 tcp+udp DoIP diagnostics (ISO 13400-2:2019), 30501/udp SOME/IP,
+# 30490/udp SOME/IP-SD
+EXPOSE 13400/tcp 13400/udp 30501/udp 30490/udp
 
 HEALTHCHECK --interval=2s --timeout=2s --start-period=3s --retries=10 \
     CMD python3 -c "import socket; s=socket.create_connection(('127.0.0.1',13400),1); s.close()" || exit 1

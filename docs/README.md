@@ -64,7 +64,7 @@ virtual-ecu-platform/
 │   ├── state_manager/          ECU state machine
 │   ├── someip/                 VehicleService application (UDP 30501)
 │   ├── someip_sd/              service discovery (UDP 30490)
-│   ├── diagnostic_manager/     UDS over DoIP ISO 13400-2:2019 (TCP 13400)
+│   ├── diagnostic_manager/     DoIP entity ISO 13400-2:2019 (TCP+UDP 13400)
 │   ├── dlt_manager/            log contexts/levels/ring buffer
 │   ├── health_manager/         heartbeat watchdog
 │   ├── persistency/            JSON key-value store
@@ -77,7 +77,7 @@ virtual-ecu-platform/
 ├── system_tests/               pytest black-box system tests
 │   ├── conftest.py             env config + fixtures + wait-for-Running
 │   ├── clients/                independent diagnostic/SOME/IP/SD clients
-│   └── tests/                  29 tests in 3 files
+│   └── tests/                  42 tests in 3 files
 ├── docs/                       this documentation
 ├── .github/workflows/
 │   └── system-tests.yml        CI: build image → boot ECU → pytest
@@ -97,7 +97,7 @@ flowchart LR
         PT --> DC & SC & SDC
     end
     subgraph ECU["Virtual ECU 172.28.0.10 (Linux image)"]
-        DM["Diagnostic Manager<br/>TCP 13400"]
+        DM["Diagnostic Manager<br/>TCP+UDP 13400"]
         APP["VehicleService<br/>UDP 30501"]
         SD["SOME/IP-SD<br/>UDP 30490"]
         PLAT["Execution / State / Health<br/>DLT / Persistency"]
@@ -111,6 +111,6 @@ flowchart LR
 ```
 
 Key facts to remember: fixed ECU address **172.28.0.10**, diagnostics
-**TCP 13400**, SOME/IP **UDP 30501**, SOME/IP-SD **UDP 30490**,
+**TCP+UDP 13400**, SOME/IP **UDP 30501**, SOME/IP-SD **UDP 30490**,
 VehicleService ID **0x1234**. Everything else in these docs expands
 on that.

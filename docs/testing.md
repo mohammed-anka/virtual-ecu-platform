@@ -54,7 +54,7 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 `SdClient.find_service` / `subscribe_eventgroup` likewise retry, and
 `receive_notification(timeout)` decodes the next event.
 
-## Test inventory (29 tests)
+## Test inventory (42 tests)
 
 ### `tests/test_platform.py` — marker `platform` (7)
 
@@ -68,11 +68,11 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_restart_application_via_routine_control` | Extended + unlock → restart `someip_application`; count ≥ 1; SOME/IP answers again |
 | `test_restart_requires_security_unlock` | Restart while locked → NRC `0x33` |
 
-### `tests/test_diagnostics.py` — marker `diagnostics` (13)
+### `tests/test_diagnostics.py` — marker `diagnostics` (26)
 
 | Test | Verifies |
 | --- | --- |
-| `test_doip_protocol_version_is_iso_13400_2019` | Raw frame version `0x03`/inverse `0xFC` answered in kind |
+| `test_doip_protocol_version_is_iso_13400_2019` | Raw routing activation + diagnostic message, every frame version `0x03`/inverse `0xFC`, ACK before response |
 | `test_doip_old_protocol_version_rejected` | Version `0x02` (2012) frame gets no response |
 | `test_tester_present` | `3E 00` → `7E 00` |
 | `test_session_control_extended_and_back` | `10 03`/`10 01` positive responses incl. P2/P2* length |
@@ -85,6 +85,19 @@ port-unreachable surfaces as `ConnectionRefusedError`).
 | `test_security_access_wrong_key_rejected` | Wrong key → NRC `0x35` |
 | `test_security_access_key_without_seed_is_sequence_error` | Key first → NRC `0x24` |
 | `test_ecu_reset_returns_to_default_session` | Reset re-locks security (routine → `0x33`); ECU still `Running` |
+| `test_vehicle_identification_announcement` | UDP `0x0001` → `0x0004`: VIN = DID `0xF190`, logical address `0x0001`, EID/GID, sync status |
+| `test_vehicle_identification_with_eid` | EID match answered; foreign EID silence |
+| `test_vehicle_identification_with_vin` | VIN match answered; foreign VIN silence |
+| `test_vehicle_identification_version_ff` | Identification with version `0xFF` answered at `0x03` |
+| `test_routing_activation_success` | `0x0005` → `0x0006` code `0x10`, diagnostics work after |
+| `test_routing_activation_unsupported_type` | Type `0x42` → code `0x06`; supported type then succeeds |
+| `test_diagnostic_before_routing_activation_nacked` | Diagnostic message pre-activation → NACK `0x8003`/`0x02` |
+| `test_diagnostic_wrong_target_address_nacked` | Target ≠ `0x0001` → NACK `0x03` |
+| `test_diagnostic_wrong_source_address_nacked` | Source ≠ activated tester → NACK `0x02` |
+| `test_alive_check` | `0x0007` → tester address; `0x0000` before activation |
+| `test_diagnostic_ack_precedes_response` | Positive ACK `0x8002` code `0x00` consumed before UDS response |
+| `test_entity_status_and_power_mode` | `0x4001`/`0x4003` over TCP and UDP: node type, sockets, max data, ready |
+| `test_unknown_payload_type_generic_nack` | Unknown type → generic NACK `0x0000`/`0x01` |
 
 ### `tests/test_someip_and_sd.py` — markers `someip`, `sd` (9)
 
