@@ -51,6 +51,7 @@ import pytest
 
 from framework.evidence import ARTIFACT_LEVELS, EvidenceRecorder, TestRecord
 from framework.logs import DltLogCapture
+from framework.output import TestOutputRecorder
 from framework.targets import EcuTarget, resolve_target
 
 # ------------------------------------------------------------------
@@ -86,6 +87,11 @@ def pytest_addoption(parser):
         help="evidence level: none, standard (default), full",
     )
     group.addoption(
+        "--ecu-output-dir", default=None,
+        help="output folder for execution.log, junit.xml and "
+        "test_cases_data/ (default: output/)",
+    )
+    group.addoption(
         "--ecu-artifacts-dir", default=None,
         help="evidence run directory (default: itf-run/)",
     )
@@ -109,6 +115,23 @@ def pytest_configure(config):
         or os.environ.get("ECU_ARTIFACTS")
         or "standard"
     )
+    output_dir = (
+        config.getoption("--ecu-output-dir")
+        or os.environ.get("ECU_OUTPUT_DIR")
+        or "output"
+    )
+    config._ecu_output = TestOutputRecorder(output_dir)
+    if not config.getoption("--ecu-plan") and not config.option.collectonly:
+        config._ecu_output.start(
+            f"target={config._ecu_target_config.profile} "
+            f"host={config._ecu_target_config.host}"
+        )
+        # JUnit XML results in the output folder by default;
+        # an explicit --junitxml still wins.
+        if not getattr(config.option, "xmlpath", None):
+            config.option.xmlpath = str(
+                config._ecu_output.junit_xml
+            )
     config._ecu_evidence = EvidenceRecorder(
         plan=config._ecu_target_config.plan(), level=level
     )
@@ -148,16 +171,24 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
         if "offline" not in item.keywords:
             item.fixturenames.append("ecu_ready")
-        # Tests take everything from the main `ecu` fixture only
-        # (pytest built-ins such as tmp_path/capsys are exempt).
-        allowed = {"ecu", "ecu_ready", "tmp_path", "capsys",
-                   "capsysbinary", "capfd", "monkeypatch", "request"}
+        # Tests are classes extending BaseTestCase and take every
+        # API from self.<name> (pytest built-ins are exempt).
+        from framework.base import BaseTestCase
+
+        cls = getattr(item, "cls", None)
+        if cls is None or not issubclass(cls, BaseTestCase):
+            raise pytest.UsageError(
+                f"{item.nodeid}: test cases must be methods of a "
+                "class extending framework.base.BaseTestCase"
+            )
+        allowed = {"tmp_path", "capsys", "capsysbinary", "capfd",
+                   "monkeypatch", "request"}
         used = set(getattr(item._fixtureinfo, "argnames", []))
         extra = used - allowed
         if extra:
             raise pytest.UsageError(
-                f"{item.nodeid}: tests must use only the main "
-                f"`ecu` fixture (ecu.<name>), not {sorted(extra)}"
+                f"{item.nodeid}: tests must use self.<name> APIs "
+                f"from BaseTestCase, not fixtures {sorted(extra)}"
             )
 
 
@@ -388,6 +419,9 @@ def pytest_runtest_setup(item):
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    recorder = getattr(item.config, "_ecu_output", None)
+    if recorder is not None:
+        recorder.record_report(report)
     if report.when != "call" and not (
         report.when == "setup" and report.skipped
     ):
@@ -412,6 +446,9 @@ def pytest_runtest_makereport(item, call):
 
 def pytest_sessionfinish(session, exitstatus):
     config = session.config
+    recorder = getattr(config, "_ecu_output", None)
+    if recorder is not None and not config.option.collectonly:
+        recorder.finish(f"exitstatus={exitstatus}")
     recorder = getattr(config, "_ecu_evidence", None)
     if (
         recorder is None

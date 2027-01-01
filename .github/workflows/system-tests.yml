@@ -250,11 +250,11 @@ jobs:
           echo "CI plan: $REASON (marker: '${MARKER:-all tests}')"
           if [ -n "$MARKER" ]; then
             pytest -v -m "$MARKER" \
-              --junitxml=test-report.xml \
+              --junitxml=output/junit.xml \
               2>&1 | tee pytest-output.txt
           else
             pytest -v \
-              --junitxml=test-report.xml \
+              --junitxml=output/junit.xml \
               2>&1 | tee pytest-output.txt
           fi
 
@@ -270,7 +270,7 @@ jobs:
         with:
           name: system-test-results
           path: |
-            system_tests/test-report.xml
+            system_tests/output/
             system_tests/pytest-output.txt
             system_tests/itf-run/
             ecu-logs.txt
